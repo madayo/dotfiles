@@ -19,6 +19,11 @@ rl_5h_reset=$(echo "$input" | jq -r '.rate_limits.five_hour.resets_at // empty')
 rl_7d=$(echo "$input" | jq -r '.rate_limits.seven_day.used_percentage // empty')
 rl_7d_reset=$(echo "$input" | jq -r '.rate_limits.seven_day.resets_at // empty')
 
+if [[ -n "$rl_5h" || -n "$rl_5h_reset" || -n "$rl_7d" || -n "$rl_7d_reset" ]]; then
+  bash "$(dirname "${BASH_SOURCE[0]}")/../../apps/session-dashboard/claude-rate-limits.sh" \
+    "$rl_5h" "$rl_5h_reset" "$rl_7d" "$rl_7d_reset" 2>/dev/null || true
+fi
+
 # --- 色設定 ---
 # 使うテーマはこのブロックだけ編集すれば切り替えできます。
 # プリセット例（必要なら下の有効行と差し替え）:

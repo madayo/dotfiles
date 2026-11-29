@@ -1,0 +1,205 @@
+"""Adapters to the products' local session APIs."""
+from collections import deque
+from datetime import datetime
+from hashlib import sha256
+from itertools import islice
+import json
+import os
+from pathlib import Path
+import socket
+from uuid import UUID
+
+from .state import ROOT
+
+CLAUDE_INTERNAL_PREFIXES = (
+    "<local-command-stdout>", "<local-command-stderr>", "<system-reminder>",
+    "<task-notification>", "<teammate-message",
+)
+
+
+def bridge(method, **params):
+    with socket.socket(socket.AF_UNIX) as connection:
+        connection.settimeout(30)
+        connection.connect(str(ROOT / "codex.sock"))
+        connection.sendall(json.dumps({"method": method, "params": params}).encode() + b"\n")
+        with connection.makefile("rb") as stream:
+            reply = json.loads(stream.readline())
+    if "error" in reply:
+        raise RuntimeError(reply["error"])
+    return reply["result"]
+
+
+def codex_row(thread, archived=False):
+    return {
+        "id": thread["id"], "provider": "codex",
+        "title": thread.get("name") or thread.get("preview") or "無題",
+        "project": thread.get("cwd") or "",
+        "branch": (thread.get("gitInfo") or {}).get("branch"),
+        "updated": int(thread.get("updatedAt") or 0) * 1000,
+        "nativeArchive": archived, "nativeActive": thread.get("status", {}).get("type") == "active",
+    }
+
+
+def codex_list():
+    for archived in (False, True):
+        cursor = None
+        while True:
+            page = bridge("thread/list", limit=100, archived=archived, cursor=cursor)
+            for thread in page["data"]:
+                if not thread.get("ephemeral"):
+                    yield codex_row(thread, archived)
+            cursor = page.get("nextCursor")
+            if cursor is None:
+                break
+
+
+def claude_row(session):
+    return {
+        "id": session.session_id, "provider": "claude",
+        "title": session.custom_title or session.summary or "無題",
+        "project": session.cwd or "", "branch": session.git_branch,
+        "updated": session.last_modified, "nativeArchive": False, "nativeActive": False,
+    }
+
+
+def list_sessions(provider):
+    if provider == "codex":
+        return list(codex_list())
+    from claude_agent_sdk import list_sessions as sdk_list
+    return [claude_row(session) for session in sdk_list()]
+
+
+def latest_reply(provider, session_id):
+    if provider == "codex":
+        page = bridge("thread/turns/list", threadId=session_id, limit=12, itemsView="full")
+        for turn in page["data"]:
+            if turn["status"] != "completed":
+                continue
+            for item in reversed(turn["items"]):
+                if item["type"] == "agentMessage" and item.get("text"):
+                    return f"turn:{turn['id']}", (turn.get("completedAt") or 0) * 1000
+        return None, None
+    from claude_agent_sdk import get_session_messages
+    for item in reversed(get_session_messages(session_id)):
+        if item.type != "assistant" or item.parent_tool_use_id:
+            continue
+        content = item.message.get("content", [])
+        if isinstance(content, str) and content:
+            return f"message:{item.uuid}", claude_message_time(session_id, item.uuid)
+        if isinstance(content, list):
+            texts = [block["text"] for block in content if block.get("type") == "text" and block.get("text")]
+            if texts:
+                return f"message:{item.uuid}", claude_message_time(session_id, item.uuid)
+    return None, None
+
+
+def claude_transcripts(session_id):
+    config = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")
+    return (config / "projects").glob(f"*/{session_id}.jsonl")
+
+
+def claude_message_time(session_id, message_id):
+    for transcript in claude_transcripts(session_id):
+        with transcript.open("rb") as lines:
+            needle = message_id.encode()
+            for line in lines:
+                if needle not in line:
+                    continue
+                try:
+                    entry = json.loads(line)
+                    if entry.get("uuid") == message_id and entry.get("timestamp"):
+                        return int(datetime.fromisoformat(entry["timestamp"]).timestamp() * 1000)
+                except (TypeError, ValueError):
+                    continue
+    return None
+
+
+def message_text(content, internal_prefixes=()):
+    blocks = [{"type": "text", "text": content}] if isinstance(content, str) else content
+    if not isinstance(blocks, list):
+        return None
+    parts = [
+        block["text"] for block in blocks if isinstance(block, dict)
+        and block.get("type") == "text" and isinstance(block.get("text"), str)
+        and block["text"].strip()
+        and not block["text"].lstrip().startswith(internal_prefixes)
+    ]
+    return "\n\n".join(parts) or None
+
+
+def codex_user_messages(session_id, page_size=3):
+    cursor = None
+    while True:
+        page = bridge("thread/turns/list", threadId=session_id, limit=page_size, sortDirection="desc",
+                      itemsView="full", cursor=cursor)
+        for turn in page["data"]:
+            for item in reversed(turn["items"]):
+                if item["type"] == "userMessage":
+                    text = message_text(item.get("content"))
+                    if text is not None:
+                        yield item["id"], text
+        cursor = page.get("nextCursor")
+        if cursor is None:
+            return
+
+
+def claude_user_messages(session_id):
+    UUID(session_id)
+    for transcript in claude_transcripts(session_id):
+        with transcript.open("rb") as lines:
+            for index, line in enumerate(lines):
+                try:
+                    entry = json.loads(line)
+                except (ValueError, UnicodeDecodeError):
+                    continue
+                if (not isinstance(entry, dict) or entry.get("type") != "user"
+                        or any(entry.get(flag) for flag in ("isMeta", "isSidechain", "isCompactSummary", "teamName"))):
+                    continue
+                message = entry.get("message")
+                if not isinstance(message, dict):
+                    continue
+                content = message.get("content")
+                if isinstance(content, list) and any(
+                    isinstance(block, dict) and block.get("type") == "tool_result" for block in content
+                ):
+                    continue
+                text = message_text(content, CLAUDE_INTERNAL_PREFIXES)
+                if text is None:
+                    continue
+                message_id = entry.get("uuid")
+                if not isinstance(message_id, str) or not message_id:
+                    message_id = f"line:{index}:{sha256(line).hexdigest()}"
+                yield message_id, text
+        return
+
+
+def recent_user_messages(provider, session_id, limit):
+    if provider == "codex":
+        return list(islice(codex_user_messages(session_id, page_size=limit), limit))
+    return list(reversed(deque(claude_user_messages(session_id), maxlen=limit)))
+
+
+def latest_user_message(provider, session_id):
+    messages = recent_user_messages(provider, session_id, limit=1)
+    return messages[0][1] if messages else None
+
+
+def user_message_by_id(provider, session_id, message_id):
+    messages = codex_user_messages(session_id) if provider == "codex" else claude_user_messages(session_id)
+    return next((text for current_id, text in messages if current_id == message_id), None)
+
+
+def rename(provider, session_id, title):
+    if provider == "codex":
+        bridge("thread/name/set", threadId=session_id, name=title)
+    else:
+        from claude_agent_sdk import rename_session
+        rename_session(session_id, title)
+
+
+def delete(provider, session_id):
+    if provider == "codex":
+        bridge("thread/delete", threadId=session_id)
+    else:
+        from claude_agent_sdk import delete_session
+        delete_session(session_id)
