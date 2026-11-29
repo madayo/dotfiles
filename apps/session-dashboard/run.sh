@@ -15,9 +15,10 @@ compose=(docker compose -f "$apps_dir/compose.yaml")
 bridge_ready() {
   python3 -c '
 from importlib import import_module
+from host import source_version
 history = import_module("session-dashboard.history")
 try:
-    if "rate-limits" not in history.bridge("local/capabilities"):
+    if history.bridge("local/version") != source_version():
         raise SystemExit(1)
 except (OSError, ValueError, RuntimeError):
     raise SystemExit(1)
@@ -31,7 +32,7 @@ stop_bridge() {
   if [[ "$pid" =~ ^[0-9]+$ ]] && [ -r "/proc/$pid/cmdline" ] &&
       tr '\0' '\n' < "/proc/$pid/cmdline" | grep -Fxq -e "$app_dir/host.py" -e "$repo_dir/bin/ai/session-dashboard/host.py"; then
     kill "$pid" 2>/dev/null || true
-    for attempt in {1..30}; do
+    for attempt in {1..50}; do
       [[ -s "$SESSION_DASHBOARD_STATE_DIR/bridge.pid" ]] || break
       sleep 0.1
     done
@@ -47,11 +48,11 @@ case "${1:-up}" in
       exit 1
     }
     install -d -m 700 "$SESSION_DASHBOARD_STATE_DIR"
-    export PYTHONPATH="$apps_dir${PYTHONPATH:+:$PYTHONPATH}"
+    export PYTHONPATH="$app_dir:$apps_dir${PYTHONPATH:+:$PYTHONPATH}"
     started_bridge=0
     if ! bridge_ready; then
       stop_bridge
-      setsid -f python3 "$app_dir/host.py" > "$SESSION_DASHBOARD_STATE_DIR/bridge.log" 2>&1 </dev/null
+      python3 "$app_dir/host.py" --launch > "$SESSION_DASHBOARD_STATE_DIR/bridge.log" 2>&1 </dev/null
       started_bridge=1
       for attempt in {1..30}; do
         bridge_ready && break

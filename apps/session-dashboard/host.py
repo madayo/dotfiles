@@ -1,6 +1,7 @@
 """Allow the container to manage existing Codex history over a private UNIX socket."""
 import contextlib
 import fcntl
+from hashlib import sha256
 import json
 import os
 from pathlib import Path
@@ -8,10 +9,11 @@ import selectors
 import signal
 import socketserver
 import subprocess
+import sys
 import threading
 import time
 
-from state import ROOT, database, start_time
+from state import ROOT, cli_process, database, start_time
 
 SOCKET = ROOT / "codex.sock"
 METHODS = {"thread/list", "thread/turns/list", "thread/name/set", "thread/delete", "thread/unarchive"}
@@ -125,13 +127,22 @@ def pending_choice(path):
     return bool(pending)
 
 
-def activity():
+def activity(launcher=None):
+    launcher_thread = None
+    if launcher is not None:
+        thread_id, pid, started = launcher
+        if start_time(pid) == started:
+            launcher_thread = thread_id
     with database() as conn:
         rows = conn.execute("SELECT * FROM activity WHERE open=1").fetchall()
         rollouts = dict(conn.execute(
             "SELECT r.id,r.path FROM codex_rollouts r JOIN activity a ON a.id=r.id "
             "WHERE a.provider='codex' AND a.open=1 AND a.phase='processing'"
         ))
+        if launcher_thread and conn.execute(
+            "SELECT 1 FROM activity WHERE provider='codex' AND id=? AND open=0", (launcher_thread,)
+        ).fetchone():
+            launcher_thread = None
     opened = {
         (row["provider"], row["id"]) for row in rows
         if row["pid"] is None or (
@@ -149,9 +160,8 @@ def activity():
                 opened.add(("claude", record["sessionId"]))
         except (OSError, ValueError, KeyError, TypeError):
             continue
-    current_codex = os.environ.get("CODEX_THREAD_ID")
-    if current_codex:
-        opened.add(("codex", current_codex))
+    if launcher_thread:
+        opened.add(("codex", launcher_thread))
     choices = [
         session_id for session_id, path in rollouts.items()
         if ("codex", session_id) in opened and pending_choice(path)
@@ -180,8 +190,10 @@ class Handler(socketserver.StreamRequestHandler):
                 result = True
             elif method == "local/capabilities":
                 result = ["rate-limits"]
+            elif method == "local/version":
+                result = self.server.version
             elif method == "local/activity":
-                result = activity()
+                result = activity(self.server.launcher)
             elif method == "local/rate-limits":
                 result = codex_rate_limits(self.server.usage_codex)
             elif method in METHODS:
@@ -202,7 +214,22 @@ class Server(socketserver.ThreadingUnixStreamServer):
     daemon_threads = True
 
 
-def main():
+def source_version():
+    directory = Path(__file__).resolve().parent
+    return {name: sha256((directory / name).read_bytes()).hexdigest() for name in ("host.py", "state.py")}
+
+
+def launch():
+    launcher = []
+    if os.environ.get("CODEX_THREAD_ID"):
+        # Resolve the caller before detaching from the CLI's process tree.
+        pid, started = cli_process("codex")
+        if pid is not None and started is not None:
+            launcher = [str(pid), started]
+    os.execvp("setsid", ["setsid", "-f", sys.executable, __file__, *launcher])
+
+
+def main(launcher):
     ROOT.mkdir(mode=0o700, parents=True, exist_ok=True)
     with (ROOT / "bridge.lock").open("w") as lock:
         try:
@@ -212,6 +239,8 @@ def main():
         SOCKET.unlink(missing_ok=True)
         with Server(str(SOCKET), Handler) as server:
             SOCKET.chmod(0o600)
+            server.version = source_version()
+            server.launcher = launcher
             server.codex = Codex()
             server.usage_codex = Codex()
 
@@ -230,4 +259,9 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    if sys.argv[1:] == ["--launch"]:
+        launch()
+    elif len(sys.argv) == 3 and (thread_id := os.environ.get("CODEX_THREAD_ID")):
+        main((thread_id, int(sys.argv[1]), sys.argv[2]))
+    else:
+        main(None)

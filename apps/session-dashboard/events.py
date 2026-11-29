@@ -45,7 +45,8 @@ def enqueue(provider, payload, event):
     saved = {key: payload[key] for key in TEXT_FIELDS if isinstance(payload.get(key), str)}
     saved.update(session_id=session_id, background_tasks=bool(payload.get("background_tasks")))
     pid, process_start = cli_process(provider)
-    PENDING.mkdir(mode=0o700, parents=True, exist_ok=True)
+    ROOT.mkdir(mode=0o700, parents=True, exist_ok=True)
+    PENDING.mkdir(mode=0o700, exist_ok=True)
     # A consumer sees each event whole and in the order in which it was queued.
     with (ROOT / "event-publisher.lock").open("ab") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)

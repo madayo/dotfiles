@@ -247,9 +247,12 @@ class Dashboard:
                     elif action in {"archive", "restore"}:
                         if action == "restore" and row["nativeArchive"]:
                             history.bridge("thread/unarchive", threadId=session_id)
-                        if action == "archive" and (row["nativeActive"] or
-                                                    (key in opened and events[key]["phase"])):
-                            raise Conflict("処理が終わったあとでアーカイブできます。")
+                        if action == "archive":
+                            event = events.get(key)
+                            if row["nativeActive"] or (key in opened and event and event["phase"]):
+                                raise Conflict("処理が終わったあとでアーカイブできます。")
+                            if key in opened and (event is None or not event["open"]):
+                                raise Conflict("CUI で開いているセッションの状態を確認できません。")
                         deadline = time.time_ns() // 1_000_000 + value * DAY_MS if action == "archive" else None
                         with database() as conn:
                             conn.execute("""
