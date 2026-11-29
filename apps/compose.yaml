@@ -1,0 +1,35 @@
+name: session-dashboard
+services:
+  dashboard:
+    build: .
+    user: "${DASHBOARD_UID:-1000}:${DASHBOARD_GID:-1000}"
+    init: true
+    ports:
+      - "127.0.0.1:${SESSION_DASHBOARD_PORT:-42673}:${SESSION_DASHBOARD_PORT:-42673}"
+    environment:
+      SESSION_DASHBOARD_PORT: "${SESSION_DASHBOARD_PORT:-42673}"
+      SESSION_DASHBOARD_STATE_DIR: /state
+      SQLITE_TMPDIR: /state
+      CLAUDE_CONFIG_DIR: /claude
+      PYTHONDONTWRITEBYTECODE: "1"
+    volumes:
+      - type: bind
+        source: "${SESSION_DASHBOARD_STATE_DIR:?Start with session-dashboard.sh}"
+        target: /state
+        bind:
+          create_host_path: false
+      - type: bind
+        source: "${CLAUDE_PROJECTS_DIR:?Start with session-dashboard.sh}"
+        target: /claude/projects
+        bind:
+          create_host_path: false
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    healthcheck:
+      test: ["CMD", "python", "-c", "import os, urllib.request; urllib.request.urlopen('http://127.0.0.1:' + os.environ['SESSION_DASHBOARD_PORT'] + '/health', timeout=2)"]
+      interval: 10s
+      timeout: 3s
+      retries: 3

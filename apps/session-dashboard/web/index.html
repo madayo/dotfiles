@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>セッションダッシュボード</title>
+  <link rel="stylesheet" href="app.css">
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <header class="topbar">
+    <a href="../" class="brand"><span class="brand-icon" aria-hidden="true">▤</span> ローカルアプリ</a>
+    <button type="button" id="refresh">今すぐ更新</button>
+  </header>
+  <main>
+    <div class="heading">
+      <h1 id="heading">セッション</h1>
+      <div class="heading-actions">
+        <span id="sync" class="sync" role="status"></span>
+        <button type="button" id="status-help" aria-haspopup="dialog">状態の説明</button>
+      </div>
+    </div>
+    <section class="usage" aria-labelledby="usage-title">
+      <h2 id="usage-title">利用枠</h2>
+      <div id="rate-limits" class="usage-grid"></div>
+    </section>
+    <nav id="views" aria-label="セッションの表示">
+      <div id="status-filters" class="view-filters" role="group" aria-label="状態フィルター">
+        <button type="button" data-view="all" aria-current="page"><span>すべて</span><span id="total-count" class="view-count"></span></button>
+      </div>
+      <button type="button" data-view="cleanup">古いセッションの整理</button>
+    </nav>
+    <section id="errors" class="error-panel" aria-labelledby="errors-title" hidden>
+      <h2 id="errors-title">エラー</h2>
+      <div id="error-list" aria-live="polite" aria-relevant="additions"></div>
+    </section>
+    <section class="panel" aria-labelledby="heading">
+      <div class="filters">
+        <label class="search"><span class="visually-hidden">セッション検索</span><input id="search" type="search" placeholder="タイトル・プロジェクトを検索"></label>
+        <label><span class="visually-hidden">製品</span><select id="provider">
+          <option value="">すべての製品</option><option value="claude">Claude Code</option><option value="codex">Codex</option>
+        </select></label>
+        <label class="grouping-filter">グループ化 <select id="grouping">
+          <option value="">なし</option>
+          <option value="elapsed">経過日数</option>
+          <option value="folder">フォルダ</option>
+        </select></label>
+        <label id="age-filter" hidden>最終更新から <input id="days" type="number" min="1" max="3650" value="30"> 日より古い</label>
+        <button type="button" id="batch" class="danger" hidden>選択した履歴を削除</button>
+      </div>
+      <div class="table-scroll">
+        <table>
+          <thead><tr>
+            <th id="select-column" scope="col" hidden><input type="checkbox" id="select-all" aria-label="絞り込みに一致する候補をすべて選択" title="絞り込みに一致する候補をすべて選択"></th>
+            <th scope="col" class="provider-cell">製品</th><th scope="col">セッション</th>
+            <th scope="col" class="state-cell">状態・最終更新</th><th scope="col" class="actions-cell">操作</th>
+          </tr></thead>
+          <tbody id="sessions"></tbody>
+        </table>
+      </div>
+      <p id="empty" class="empty">読み込み中…</p>
+    </section>
+  </main>
+  <dialog id="dialog">
+    <form id="dialog-form">
+      <h2 id="dialog-title"></h2>
+      <p id="dialog-message"></p>
+      <ul id="dialog-sessions" hidden></ul>
+      <label id="title-label" hidden>新しいタイトル<input type="text" id="title-input" maxlength="200"></label>
+      <label id="retention-label" hidden>候補から外す期間（日）<input type="number" id="retention" min="1" max="3650" value="30"></label>
+      <div class="dialog-actions">
+        <button type="button" id="cancel">キャンセル</button>
+        <button type="submit" class="primary" id="confirm">保存</button>
+      </div>
+    </form>
+  </dialog>
+  <dialog id="details-dialog" aria-labelledby="details-title">
+    <h2 id="details-title"></h2>
+    <div id="details-content"></div>
+    <form method="dialog" class="dialog-actions"><button autofocus>閉じる</button></form>
+  </dialog>
+  <div id="toasts" class="toast-stack" aria-live="polite" aria-relevant="additions"></div>
+</body>
+</html>

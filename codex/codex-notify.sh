@@ -27,6 +27,8 @@ if ! printf '%s' "$INPUT" | jq -e 'type == "object"' >/dev/null 2>&1; then
   hook_success
 fi
 
+python3 "$SCRIPT_DIR/../bin/ai/session-dashboard/hook.py" codex <<<"$INPUT" || true
+
 EVENT="$(printf '%s' "$INPUT" | jq -r '.hook_event_name // "Unknown"')"
 CWD="$(printf '%s' "$INPUT" | jq -r '.cwd // ""')"
 SESSION_ID="$(printf '%s' "$INPUT" | jq -r '.session_id // ""')"
@@ -251,6 +253,21 @@ new_notification_token() {
 # 複数のサブエージェントフックが同時に状態を書き換える場合に備える。
 exec 9>"$CACHE_DIR/state.lock"
 flock -x 9
+
+# Stop and permission notifications still use the host's session cache.
+prune_days="${CODEX_SESSION_PRUNE_DAYS:-7}"
+prune_stamp="$CACHE_DIR/session-prune.stamp"
+if [[ "$prune_days" =~ ^[0-9]+$ ]] &&
+  [[ ! -f "$prune_stamp" || -n "$(find "$prune_stamp" -mmin +60 -print)" ]]; then
+  if touch "$prune_stamp"; then
+    find "$SESSION_DIR" -type f -name '*.json' -mtime +"$prune_days" -delete
+    for agent_session in "$AGENT_DIR"/*; do
+      [[ -d "$agent_session" && ! -f "$SESSION_DIR/${agent_session##*/}.json" ]] || continue
+      find "$agent_session" -mindepth 1 -maxdepth 1 -type f -delete
+      rmdir "$agent_session" 2>/dev/null || true
+    done
+  fi
+fi
 LAST_USER_MESSAGE="$(current_last_user_message)"
 
 case "$EVENT" in

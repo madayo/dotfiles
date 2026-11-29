@@ -1,3 +1,4 @@
+#!/usr/bin/env bash
 # ============================================
 # 前提：WSL から Windows の powershell.exe が呼べること
 # ============================================
@@ -26,7 +27,6 @@
 # 実行権限付与
 # chmod +x claude-notify.sh
 
-#!/usr/bin/env bash
 set -u
 
 NOTIFY_TYPE="${1:-stop}"
@@ -37,6 +37,7 @@ CACHE_DIR="${XDG_CACHE_HOME:-$HOME/.cache}/claude-notify"
 SESSION_DIR="$CACHE_DIR/sessions"
 
 INPUT="$(cat)"
+python3 "$SCRIPT_DIR/../../bin/ai/session-dashboard/hook.py" claude "$NOTIFY_TYPE" <<<"$INPUT" || true
 
 CWD="$(printf '%s' "$INPUT" | jq -r '.cwd // ""')"
 SESSION_ID="$(printf '%s' "$INPUT" | jq -r '.session_id // ""')"
@@ -53,6 +54,15 @@ BACKGROUND_TASK_COUNT="$(
 )"
 
 mkdir -p "$CACHE_DIR" "$SESSION_DIR"
+
+# Keep notification state cleanup independent of the dashboard container.
+prune_days="${CLAUDE_SESSION_PRUNE_DAYS:-7}"
+prune_stamp="$CACHE_DIR/session-prune.stamp"
+if [[ "$prune_days" =~ ^[0-9]+$ ]] &&
+  [[ ! -f "$prune_stamp" || -n "$(find "$prune_stamp" -mmin +60 -print)" ]]; then
+  touch "$prune_stamp" &&
+    find "$SESSION_DIR" -type f -name '*.json' -mtime +"$prune_days" -delete
+fi
 
 session_state_file() {
   local session_id="$1"
