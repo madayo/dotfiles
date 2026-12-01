@@ -15,6 +15,9 @@ CLAUDE_INTERNAL_PREFIXES = (
     "<local-command-stdout>", "<local-command-stderr>", "<system-reminder>",
     "<task-notification>", "<teammate-message",
 )
+CLAUDE_LOCAL_COMMAND_PREFIXES = (
+    "<command-name>", "<local-command-stdout>", "<local-command-stderr>", "<local-command-caveat>",
+)
 
 
 def bridge(method, **params):
@@ -30,13 +33,15 @@ def bridge(method, **params):
 
 
 def codex_row(thread, archived=False):
+    created_at = thread.get("createdAt")
     return {
         "id": thread["id"], "provider": "codex",
         "title": thread.get("name") or thread.get("preview") or "無題",
         "project": thread.get("cwd") or "",
         "branch": (thread.get("gitInfo") or {}).get("branch"),
+        "created": created_at * 1000 if created_at else None,
         "updated": int(thread.get("updatedAt") or 0) * 1000,
-        "nativeArchive": archived, "nativeActive": thread.get("status", {}).get("type") == "active",
+        "nativeArchive": archived, "nativeActive": (thread.get("status") or {}).get("type") == "active",
     }
 
 
@@ -53,12 +58,22 @@ def codex_list():
                 break
 
 
+def codex_loaded():
+    return {
+        thread["id"]: {**codex_row(thread), "conversationEmpty": thread.get("conversationEmpty", False)}
+        for thread in bridge("local/codex-loaded")
+    }
+
+
 def claude_row(session):
     return {
         "id": session.session_id, "provider": "claude",
         "title": session.custom_title or session.summary or "無題",
         "project": session.cwd or "", "branch": session.git_branch,
-        "updated": session.last_modified, "nativeArchive": False, "nativeActive": False,
+        "created": session.created_at, "updated": session.last_modified,
+        "nativeArchive": False, "nativeActive": False,
+        # Only sessions without an ordinary first prompt may contain no conversation.
+        "emptyCandidate": session.first_prompt is None or session.first_prompt.startswith("/"),
     }
 
 
@@ -96,6 +111,39 @@ def latest_reply(provider, session_id):
 def claude_transcripts(session_id):
     config = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")
     return (config / "projects").glob(f"*/{session_id}.jsonl")
+
+
+def claude_conversation_empty(session_id):
+    """Return True only when every saved file holds metadata or local commands alone."""
+    UUID(session_id)
+    transcripts = list(claude_transcripts(session_id))
+    # The same ID can exist in several project folders; any conversation in one of them counts.
+    return bool(transcripts) and all(claude_transcript_empty(transcript) for transcript in transcripts)
+
+
+def claude_transcript_empty(transcript):
+    with transcript.open("rb") as lines:
+        for line in lines:
+            try:
+                entry = json.loads(line)
+            except (ValueError, UnicodeDecodeError):
+                return False  # A partly written entry may be a message.
+            if not isinstance(entry, dict):
+                continue
+            if entry.get("type") == "assistant":
+                return False
+            if entry.get("type") != "user" or entry.get("isMeta"):
+                continue
+            message = entry.get("message")
+            content = message.get("content") if isinstance(message, dict) else None
+            if isinstance(content, list):
+                if any(not isinstance(block, dict) or block.get("type") != "text"
+                       or not isinstance(block.get("text"), str) for block in content):
+                    return False
+                content = "".join(block["text"] for block in content)
+            if not isinstance(content, str) or not content.lstrip().startswith(CLAUDE_LOCAL_COMMAND_PREFIXES):
+                return False
+    return True
 
 
 def claude_message_time(session_id, message_id):

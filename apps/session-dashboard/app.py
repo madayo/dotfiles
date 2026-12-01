@@ -15,6 +15,7 @@ PROVIDERS = ("claude", "codex")
 DAY_MS = 86_400_000
 SESSION_ACTIONS = {"read", "rename", "delete", "archive", "restore"}
 RATE_LIMIT_POLL_SECONDS = 120
+REPLY_SYNC_GRACE_SECONDS = 60
 
 
 class Conflict(Exception):
@@ -67,10 +68,43 @@ class RateLimits:
             return {"claude": claude, "codex": self.codex, "errors": errors}
 
 
+class LoadedCodexSessions:
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.rows = {}
+        self.error = None
+        self.checked_at = float("-inf")
+        self.refreshing = False
+
+    def snapshot(self, force=False):
+        with self.lock:
+            if not self.refreshing and (force or time.monotonic() - self.checked_at >= 10):
+                self.refreshing = True
+                threading.Thread(target=self.refresh, daemon=True).start()
+            return self.rows, self.error
+
+    def refresh(self):
+        try:
+            rows = history.codex_loaded()
+            error = None
+        except Exception as failure:
+            logging.warning("Codex loaded sessions: %s", type(failure).__name__)
+            rows = {}
+            error = error_detail(failure)
+        with self.lock:
+            self.rows = rows
+            self.error = error
+            self.checked_at = time.monotonic()
+            self.refreshing = False
+
+
 class Dashboard:
     def __init__(self):
         self.lock = threading.RLock()
         self.histories = {provider: {} for provider in PROVIDERS}
+        self.loaded_codex = LoadedCodexSessions()
+        self.pending_replies = {provider: {} for provider in PROVIDERS}
+        self.empty_cache = {}
         self.errors = {}
         self.last_sync = 0
         self.reply_cache = {}
@@ -84,6 +118,8 @@ class Dashboard:
         for provider in PROVIDERS:
             try:
                 records = history.list_sessions(provider)
+                if provider == "claude":
+                    records = [self.claude_empty(record) for record in records]
                 self.histories[provider] = {record["id"]: record for record in records}
                 self.errors.pop(provider, None)
             except Exception as error:
@@ -93,6 +129,28 @@ class Dashboard:
         self.reply_cache = {
             key: value for key, value in self.reply_cache.items() if key[1] in self.histories[key[0]]
         }
+        self.empty_cache = {
+            key: value for key, value in self.empty_cache.items() if key in self.histories["claude"]
+        }
+
+    def claude_empty(self, record):
+        record = record.copy()
+        candidate = record.pop("emptyCandidate", False)
+        if not candidate:
+            return record
+        cached = self.empty_cache.get(record["id"])
+        if cached and cached[0] == record["updated"]:
+            empty = cached[1]
+        else:
+            try:
+                empty = history.claude_conversation_empty(record["id"])
+            except Exception as error:
+                # One unreadable file must not fail the whole history list.
+                logging.warning("Claude conversation check: %s", type(error).__name__)
+                empty = False
+            self.empty_cache[record["id"]] = (record["updated"], empty)
+        record["conversationEmpty"] = empty
+        return record
 
     def state(self):
         with database() as conn:
@@ -104,10 +162,12 @@ class Dashboard:
             runtime = history.bridge("local/activity")
             opened = {tuple(key) for key in runtime["open"]}
             choices = set(runtime["codexChoices"])
+            claude_live = {record["sessionId"]: record for record in runtime.get("claudeSessions", [])}
         except (OSError, ValueError, RuntimeError):
             opened = {key for key, record in events.items() if record["open"]}
             choices = set()
-        return events, preferences, opened, choices
+            claude_live = {}
+        return events, preferences, opened, choices, claude_live
 
     def reply(self, row, event):
         key = (row["provider"], row["id"])
@@ -128,23 +188,51 @@ class Dashboard:
             return reply
         return (f"event:{version[1]}" if version[1] else None, None)
 
+    def retain_replies(self, provider, records, events):
+        now = time.monotonic()
+        pending = {}
+        for session_id, row in records.items():
+            event = events.get((provider, session_id))
+            if session_id not in self.histories[provider] and event and event["reply"]:
+                pending[session_id] = (row, event["reply"], now + REPLY_SYNC_GRACE_SECONDS)
+        # A closed session can leave the live list before the history list sees its reply.
+        for session_id, entry in self.pending_replies[provider].items():
+            row, reply_at, expires_at = entry
+            event = events.get((provider, session_id))
+            if session_id not in records and now < expires_at and event and event["reply"] == reply_at:
+                records[session_id] = {**row, "nativeActive": False}
+                pending[session_id] = entry
+        self.pending_replies[provider] = pending
+
     def rows(self, force=False):
+        codex_loaded, codex_loaded_error = self.loaded_codex.snapshot(force)
         with self.lock:
             self.sync(force)
-            events, preferences, opened, choices = self.state()
+            events, preferences, opened, choices, claude_live = self.state()
             rows = []
             for provider in PROVIDERS:
                 records = self.histories[provider].copy()
+                if provider == "codex":
+                    for session_id, row in codex_loaded.items():
+                        records.setdefault(session_id, row)
+                else:
+                    for session_id, live in claude_live.items():
+                        if session_id not in records:
+                            records[session_id] = self.claude_live_row(live, events.get(("claude", session_id)))
                 for key in opened:
                     if key[0] == provider and key[1] not in records and key in events:
                         event = events[key]
                         records[key[1]] = {
                             "id": key[1], "provider": provider, "title": "新しいセッション",
-                            "project": event["cwd"] or "", "branch": None, "updated": 0,
+                            "project": event["cwd"] or "", "branch": None, "created": None, "updated": 0,
                             "nativeArchive": False, "nativeActive": False,
                         }
+                self.retain_replies(provider, records, events)
                 for key_id, row in records.items():
                     key = (provider, key_id)
+                    history_available = key_id in self.histories[provider]
+                    loaded_codex_row = codex_loaded.get(key_id) if provider == "codex" else None
+                    loaded = loaded_codex_row is not None or (provider == "claude" and key_id in claude_live)
                     event = events.get(key)
                     pref = preferences.get(key)
                     phase = event["phase"] if event and key in opened else None
@@ -156,7 +244,7 @@ class Dashboard:
                     read_reply = pref["read_reply"] if pref else None
                     track_reply = reply_at > 0 or row["updated"] > self.created // 1_000_000 or read_reply
                     reply_id = None
-                    if track_reply and not phase and key_id in self.histories[provider] and not archived:
+                    if track_reply and not phase and history_available and not archived:
                         reply_id, reply_time = self.reply(row, event)
                         if reply_time and reply_time < self.created // 1_000_000 and not reply_at and not read_reply:
                             reply_id = None
@@ -165,18 +253,48 @@ class Dashboard:
                     status = phase or (
                         "archived" if archived else
                         "read" if reply_id and reply_id == read_reply else
-                        "unread" if reply_id else "history_only"
+                        "unread" if reply_id else
+                        "history_pending" if loaded and not history_available else "history_only"
                     )
                     active = key in opened or row["nativeActive"]
+                    conversation_empty = bool(row.get("conversationEmpty"))
+                    if loaded_codex_row is not None and history_available:
+                        conversation_empty = (
+                            loaded_codex_row["conversationEmpty"] and loaded_codex_row["updated"] >= row["updated"]
+                            and not (row["nativeActive"] or reply_id or read_reply)
+                        )
                     rows.append({
                         **row, "status": status, "active": active, "replyId": reply_id,
                         "archived": archived, "archivedUntil": archived_until,
                         "updated": max(row["updated"], event["changed"] // 1_000_000 if phase else 0),
-                        "historyAvailable": key_id in self.histories[provider],
+                        "historyAvailable": history_available,
+                        "conversationEmpty": conversation_empty and not (phase or reply_at),
                     })
             rows.sort(key=lambda row: row["updated"], reverse=True)
-            return {"sessions": rows, "errors": self.errors.copy(),
+            errors = self.errors.copy()
+            if codex_loaded_error:
+                errors["codex-unsaved"] = codex_loaded_error
+            return {"sessions": rows, "errors": errors,
                     "syncedAt": int(time.time() * 1000)}
+
+    @staticmethod
+    def claude_live_row(live, event):
+        named = live.get("name") and live.get("nameSource") != "derived"
+        started_at = live.get("startedAt")
+        created = started_at if isinstance(started_at, int) else None
+        return {
+            "id": live["sessionId"], "provider": "claude",
+            "title": live["name"] if named else "新しいセッション",
+            "project": live.get("cwd") or "", "branch": None,
+            "created": created, "updated": created or 0,
+            "nativeArchive": False, "nativeActive": False,
+            # Without a file, emptiness needs both the idle process and a quiet hook record.
+            # A file written before the next history sync means a prompt may have been saved.
+            "conversationEmpty": bool(
+                live.get("status") == "idle" and event and not event["reply"] and not event["phase"]
+                and not any(history.claude_transcripts(live["sessionId"]))
+            ),
+        }
 
     def lookup(self, provider, session_id):
         if provider not in PROVIDERS or not isinstance(session_id, str) or not 1 <= len(session_id) <= 200:
@@ -203,13 +321,13 @@ class Dashboard:
                 ON CONFLICT(provider,id) DO UPDATE SET read_reply=excluded.read_reply
             """, (*key, reply_id))
 
-    def mutate(self, action, items, value):
+    def mutate(self, action, items, value, *, from_cleanup=False):
         with self.lock:
             if not flush_events():
                 return [{**item, "ok": False, "error": "セッション状態を同期中です。もう一度お試しください。"}
                         for item in items]
             self.sync(force=True)
-            events, _, opened, _ = self.state()
+            events, _, opened, _, _ = self.state()
             result = []
             for item in items:
                 provider, session_id = item["provider"], item["id"]
@@ -253,6 +371,8 @@ class Dashboard:
                                 raise Conflict("処理が終わったあとでアーカイブできます。")
                             if key in opened and (event is None or not event["open"]):
                                 raise Conflict("CUI で開いているセッションの状態を確認できません。")
+                            if from_cleanup and item.get("updated") != row["updated"]:
+                                raise Conflict("履歴が更新されました。もう一度確認してください。")
                         deadline = time.time_ns() // 1_000_000 + value * DAY_MS if action == "archive" else None
                         with database() as conn:
                             conn.execute("""
@@ -339,11 +459,14 @@ class Application:
                 raise ValueError("未対応のセッション操作です。")
             if not isinstance(items, list) or not 1 <= len(items) <= 100:
                 raise ValueError("対象を 1〜100 件指定してください。")
-            if action != "delete" and len(items) != 1:
-                raise ValueError("一括操作できるのは削除だけです。")
+            if action not in {"archive", "delete"} and len(items) != 1:
+                raise ValueError("一括操作できるのはアーカイブと削除です。")
             if any(not isinstance(i.get("provider"), str) or not isinstance(i.get("id"), str) for i in items):
                 raise ValueError("製品とセッション ID を指定してください。")
             value = payload.get("value")
+            from_cleanup = payload.get("fromCleanup", False)
+            if type(from_cleanup) is not bool:
+                raise ValueError("整理画面からの操作かどうかは真偽値で指定してください。")
             if action == "rename" and (
                 not isinstance(value, str) or not 1 <= len(value.strip()) <= 200 or
                 any(ord(character) < 32 for character in value)
@@ -354,7 +477,7 @@ class Application:
         except (ValueError, AttributeError, KeyError, TypeError) as error:
             return request.respond(HTTPStatus.BAD_REQUEST, {"error": error_detail(error)})
         try:
-            results = self.dashboard.mutate(action, items, value)
+            results = self.dashboard.mutate(action, items, value, from_cleanup=from_cleanup)
         except Exception as error:
             logging.exception("Dashboard action request failed")
             return request.respond(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": error_detail(error)})
