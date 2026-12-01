@@ -231,7 +231,8 @@ class Dashboard:
                 for key_id, row in records.items():
                     key = (provider, key_id)
                     history_available = key_id in self.histories[provider]
-                    loaded = key_id in (codex_loaded if provider == "codex" else claude_live)
+                    loaded_codex_row = codex_loaded.get(key_id) if provider == "codex" else None
+                    loaded = loaded_codex_row is not None or (provider == "claude" and key_id in claude_live)
                     event = events.get(key)
                     pref = preferences.get(key)
                     phase = event["phase"] if event and key in opened else None
@@ -256,12 +257,18 @@ class Dashboard:
                         "history_pending" if loaded and not history_available else "history_only"
                     )
                     active = key in opened or row["nativeActive"]
+                    conversation_empty = bool(row.get("conversationEmpty"))
+                    if loaded_codex_row is not None and history_available:
+                        conversation_empty = (
+                            loaded_codex_row["conversationEmpty"] and loaded_codex_row["updated"] >= row["updated"]
+                            and not (row["nativeActive"] or reply_id or read_reply)
+                        )
                     rows.append({
                         **row, "status": status, "active": active, "replyId": reply_id,
                         "archived": archived, "archivedUntil": archived_until,
                         "updated": max(row["updated"], event["changed"] // 1_000_000 if phase else 0),
                         "historyAvailable": history_available,
-                        "conversationEmpty": bool(row.get("conversationEmpty")) and not (phase or reply_at),
+                        "conversationEmpty": conversation_empty and not (phase or reply_at),
                     })
             rows.sort(key=lambda row: row["updated"], reverse=True)
             errors = self.errors.copy()
