@@ -16,8 +16,9 @@
     <div class="heading">
       <h1 id="heading">セッション</h1>
       <div class="heading-actions">
-        <span id="sync" class="sync" role="status"></span>
         <button type="button" id="status-help" aria-haspopup="dialog">状態の説明</button>
+        <button type="button" id="usage-help" aria-haspopup="dialog">使用率の色の説明</button>
+        <span id="sync" class="sync" role="status"></span>
       </div>
     </div>
     <section class="usage" aria-labelledby="usage-title">
@@ -35,25 +36,30 @@
       <div id="error-list" aria-live="polite" aria-relevant="additions"></div>
     </section>
     <section class="panel" aria-labelledby="heading">
-      <div class="filters">
-        <label class="search"><span class="visually-hidden">セッション検索</span><input id="search" type="search" placeholder="タイトル・プロジェクトを検索"></label>
-        <label><span class="visually-hidden">製品</span><select id="provider">
-          <option value="">すべての製品</option><option value="claude">Claude Code</option><option value="codex">Codex</option>
-        </select></label>
-        <label class="grouping-filter">グループ化 <select id="grouping">
-          <option value="">なし</option>
-          <option value="elapsed">経過日数</option>
-          <option value="folder">フォルダ</option>
-        </select></label>
+      <form id="search-filters" class="filters">
+        <div class="search-controls">
+          <button type="button" id="reset-filters" class="icon-action" title="検索条件をリセット（Alt+R）" aria-label="検索条件をリセット" aria-keyshortcuts="Alt+R"></button>
+          <label class="search"><span class="visually-hidden">セッション検索</span><input id="search" type="search" placeholder="タイトル・プロジェクトを検索"></label>
+        </div>
+        <div id="provider-filters" class="filter-options provider-filters" role="group" aria-label="製品"></div>
+        <div id="grouping" class="filter-options grouping-filter" role="group" aria-labelledby="grouping-label">
+          <span id="grouping-label">グループ化</span>
+          <label><input type="radio" name="grouping" value="" checked>なし</label>
+          <label><input type="radio" name="grouping" value="elapsed">経過日数</label>
+          <label><input type="radio" name="grouping" value="folder">フォルダ</label>
+        </div>
         <label id="age-filter" hidden>最終更新から <input id="days" type="number" min="1" max="3650" value="30"> 日より古い</label>
-        <button type="button" id="batch" class="danger" hidden>選択した履歴を削除</button>
-      </div>
+        <div id="cleanup-actions" class="cleanup-actions" hidden>
+          <button type="button" id="batch-archive" data-action="archive" disabled>選択した履歴をアーカイブ</button>
+          <button type="button" id="batch" data-action="delete" class="danger" disabled>選択した履歴を削除</button>
+        </div>
+      </form>
       <div class="table-scroll">
         <table>
           <thead><tr>
             <th id="select-column" scope="col" hidden><input type="checkbox" id="select-all" aria-label="絞り込みに一致する候補をすべて選択" title="絞り込みに一致する候補をすべて選択"></th>
-            <th scope="col" class="provider-cell">製品</th><th scope="col">セッション</th>
-            <th scope="col" class="state-cell">状態・最終更新</th><th scope="col" class="actions-cell">操作</th>
+            <th scope="col">セッション</th>
+            <th scope="col" class="state-cell">状態・日時</th><th scope="col" class="actions-cell">操作</th>
           </tr></thead>
           <tbody id="sessions"></tbody>
         </table>

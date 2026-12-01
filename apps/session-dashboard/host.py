@@ -13,6 +13,7 @@ import sys
 import threading
 import time
 
+from codex_loaded import loaded_threads
 from state import ROOT, cli_process, database, start_time
 
 SOCKET = ROOT / "codex.sock"
@@ -152,12 +153,23 @@ def activity(launcher=None):
     # Claude publishes a process registry, including sessions opened before
     # the dashboard hooks were installed.
     claude_config = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")
+    claude_sessions = []
     for entry in (claude_config / "sessions").glob("*.json"):
         try:
             record = json.loads(entry.read_text())
             pid = int(record["pid"])
-            if start_time(pid) and Path(f"/proc/{pid}/comm").read_text().strip() == "claude":
+            started = start_time(pid)
+            # procStart rejects a record left behind by a process whose PID was reused.
+            if (started and record.get("procStart") in (None, started)
+                    and Path(f"/proc/{pid}/comm").read_text().strip() == "claude"):
                 opened.add(("claude", record["sessionId"]))
+                # Background sessions are managed separately and are not shown before their history exists.
+                if record.get("kind", "interactive") == "interactive":
+                    # The conversation file appears only after the first saved entry.
+                    claude_sessions.append({
+                        key: record.get(key)
+                        for key in ("sessionId", "cwd", "status", "name", "nameSource", "startedAt")
+                    })
         except (OSError, ValueError, KeyError, TypeError):
             continue
     if launcher_thread:
@@ -166,7 +178,7 @@ def activity(launcher=None):
         session_id for session_id, path in rollouts.items()
         if ("codex", session_id) in opened and pending_choice(path)
     ]
-    return {"open": list(opened), "codexChoices": choices}
+    return {"open": list(opened), "codexChoices": choices, "claudeSessions": claude_sessions}
 
 
 def codex_rate_limits(client):
@@ -189,11 +201,13 @@ class Handler(socketserver.StreamRequestHandler):
             if method == "local/ping":
                 result = True
             elif method == "local/capabilities":
-                result = ["rate-limits"]
+                result = ["rate-limits", "codex-loaded", "claude-loaded", "codex-loaded-created-at"]
             elif method == "local/version":
                 result = self.server.version
             elif method == "local/activity":
                 result = activity(self.server.launcher)
+            elif method == "local/codex-loaded":
+                result = loaded_threads()
             elif method == "local/rate-limits":
                 result = codex_rate_limits(self.server.usage_codex)
             elif method in METHODS:
@@ -216,7 +230,10 @@ class Server(socketserver.ThreadingUnixStreamServer):
 
 def source_version():
     directory = Path(__file__).resolve().parent
-    return {name: sha256((directory / name).read_bytes()).hexdigest() for name in ("host.py", "state.py")}
+    return {
+        name: sha256((directory / name).read_bytes()).hexdigest()
+        for name in ("host.py", "state.py", "codex_loaded.py")
+    }
 
 
 def launch():

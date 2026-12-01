@@ -11,17 +11,24 @@ const statusCategories = {
 };
 const statusInfo = {
   processing: ["◷", "処理中", "waiting", "AI が応答を作成中、または処理の完了を待っています。"],
-  permission: ["🔒", "権限承認待ち", "cli", "CUI で実行を承認または拒否してください。"],
-  awaiting_choice: ["☷", "CUIで選択待ち", "cli", "CUI で選択または回答してください。"],
+  permission: ["🔒", "承認待ち", "cli", "CUI で実行を承認または拒否してください。"],
+  awaiting_choice: ["☷", "選択待ち", "cli", "CUI で選択または回答してください。"],
   unread: ["!", "未読", "review", "新しい返信を確認してください。読んだら「既読にする」を押せます。"],
   read: ["✓", "既読", "continue", "最新の返信は確認済みです。続きがあるセッションとして様子を見ます。新しい返信が届くと未読になります。"],
   archived: ["▣", "アーカイブ", "archive", "通常の一覧から外して保管しています。履歴を見返したり、やり取りを再開したりするときは、アーカイブ一覧から開けます。"],
   history_only: ["▤", "履歴のみ", "history", "ローカル履歴から確認できるセッションです。対応状況は不明です。"],
+  history_pending: ["▤", "履歴未保存", "history", "CLI でセッションが開かれました。会話履歴が保存されると履歴の操作が使えます。"],
 };
 const providers = {
   claude: ["Claude Code", "claude.png"],
   codex: ["Codex", "codex.png"],
 };
+const usageLevels = [
+  {id: "low", min: 0, color: "淡い緑"},
+  {id: "green", min: 20, color: "緑"},
+  {id: "medium", min: 50, color: "琥珀色"},
+  {id: "high", min: 80, color: "赤"},
+];
 const actionInfo = {
   read: ["既読にする", "M5 12l4 4L19 6"],
   rename: ["名前変更", "M15 5l4 4M4 16L16.5 3.5a2 2 0 0 1 3 3L7 19l-4 1 1-4z"],
@@ -31,14 +38,16 @@ const actionInfo = {
 };
 const projectIcons = {
   folder: "M3 7a2 2 0 0 1 2-2h4l3 3h7a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z",
-  branch: "M6 9v6m12-6a6 6 0 0 1-6 6H6M6 9a3 3 0 1 1 0-6 3 3 0 0 1 0 6zm0 12a3 3 0 1 1 0-6 3 3 0 0 1 0 6zM18 9a3 3 0 1 1 0-6 3 3 0 0 1 0 6z",
+  branch: "M6 9v6m12-6a6 6 0 0 1-6 6H6",
 };
 const hour = 3_600_000;
 const day = 24 * hour;
+const batchLimit = 100;
 const dateFormat = new Intl.DateTimeFormat("ja-JP", {dateStyle: "short", timeStyle: "short"});
 const timeFormat = new Intl.DateTimeFormat("ja-JP", {timeStyle: "medium"});
+const errorDateFormat = new Intl.DateTimeFormat("ja-JP", {dateStyle: "short", timeStyle: "medium"});
 const usageDateFormat = new Intl.DateTimeFormat("ja-JP", {month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit"});
-const usagePercentFormat = new Intl.NumberFormat("ja-JP", {maximumFractionDigits: 1});
+const usagePercentFormat = new Intl.NumberFormat("ja-JP", {maximumFractionDigits: 1, roundingMode: "trunc"});
 const keyFor = (row) => JSON.stringify([row.provider, row.id]);
 let snapshot = [];
 let view = "all";
@@ -47,14 +56,15 @@ let pendingDialog;
 let loading = false;
 let detailsRequest;
 let detailsRow;
+let detailsTrigger;
 const messagePreviews = new Map();
 const openErrors = new Map();
 const openGroups = new Set();
 const categoryCounts = new Map();
 const errorStorageKey = "session-dashboard:open-errors";
 const groupingStorageKey = "session-dashboard:grouping";
-let syncErrors = new Map();
-let usageErrors = new Map();
+let syncErrors;
+let usageErrors;
 let fetchingRateLimits = false;
 let queuedUsageRefresh = false;
 let rateLimits = {};
@@ -104,15 +114,17 @@ function actionButton(action, handler) {
 
 function saveErrors() {
   try {
-    sessionStorage.setItem(errorStorageKey, JSON.stringify([...openErrors.keys()]));
+    const records = [...openErrors.values()].map(({title, detail, occurredAt}) => ({title, detail, occurredAt}));
+    sessionStorage.setItem(errorStorageKey, JSON.stringify(records));
   } catch {
     // The open error panel also works when tab storage is unavailable.
   }
 }
 
-function showError(title, detail, reveal = false) {
+function showError(title, detail, reveal = false, {occurredAt = Date.now(), keepTimestamp = false} = {}) {
   const key = JSON.stringify([title, detail]);
-  let entry = openErrors.get(key);
+  const existing = openErrors.get(key);
+  let entry = existing?.entry;
   if (!entry) {
     entry = node("article", undefined, "error-entry");
     const text = node("pre", detail, "error-detail");
@@ -140,11 +152,23 @@ function showError(title, detail, reveal = false) {
       $("errors").hidden = openErrors.size === 0;
     });
     actions.append(status, copy, close);
-    entry.append(node("h3", title), text, actions);
-    openErrors.set(key, entry);
-    saveErrors();
+    entry.append(node("h3", title), node("p", undefined, "error-timestamp"), text, actions);
     $("errors").hidden = false;
     $("error-list").append(entry);
+  }
+  if (!existing || !keepTimestamp) {
+    const stamp = entry.querySelector(".error-timestamp");
+    const date = new Date(occurredAt);
+    stamp.textContent = "発生日時 ";
+    if (occurredAt !== null && Number.isFinite(date.getTime())) {
+      const time = node("time", errorDateFormat.format(date));
+      time.dateTime = date.toISOString();
+      stamp.append(time);
+    } else {
+      stamp.append("不明");
+    }
+    openErrors.set(key, {title, detail, occurredAt, entry});
+    saveErrors();
   }
   if (reveal) entry.scrollIntoView({block: "nearest"});
 }
@@ -163,11 +187,12 @@ function inCategory(row, category) {
 
 function visible(rows) {
   const query = $("search").value.trim().toLocaleLowerCase();
-  const provider = $("provider").value;
+  const providerFilters = $("provider-filters").querySelectorAll("input:checked");
+  const enabledProviders = new Set([...providerFilters].map((input) => input.value));
   const now = Date.now();
   const days = Number($("days").value);
   return rows.filter((row) => {
-    if (provider && row.provider !== provider) return false;
+    if (!enabledProviders.has(row.provider)) return false;
     if (query && ![row.title, row.project, row.branch, row.id].some(
       (value) => value && value.toLocaleLowerCase().includes(query))) return false;
     if (view === "cleanup") return $("days").validity.valid && days > 0 &&
@@ -221,10 +246,10 @@ function renderUsageWindow(provider, duration, window) {
   header.append(node("strong", duration), node("span", value));
   row.append(header);
   if (available) {
-    const bar = node("progress", undefined, "usage-bar");
+    const bar = node("progress", undefined, "usage-bar usage-level");
     bar.max = 100;
     bar.value = Math.min(100, used);
-    bar.dataset.level = used >= 80 ? "high" : used >= 50 ? "medium" : "low";
+    bar.dataset.level = usageLevels.findLast(({min}) => used >= min).id;
     bar.setAttribute("aria-label", `${providers[provider][0]} ${duration} の使用率`);
     row.append(bar);
   }
@@ -248,7 +273,7 @@ function renderRateLimits() {
     const meta = node("div", undefined, "usage-meta");
     const observed = Math.max(info?.observedAt || 0, ...Object.values(info?.windows || {}).map((window) => window?.observedAt || 0));
     if (observed > 0) meta.append("最終取得 ", usageTime(observed));
-    if (usageErrors.has(provider) || usageErrors.has("connection")) {
+    if (usageErrors?.has(provider) || usageErrors?.has("connection")) {
       if (observed > 0) meta.append(" · ");
       meta.append(node("span", "取得エラー", "usage-error"));
     }
@@ -317,15 +342,16 @@ async function updateMessagePreview(container, row) {
   if (container.isConnected && messagePreviews.get(key) === entry) renderMessagePreview(container, row, result);
 }
 
-function openDetails(title, rowKey) {
+function openDetails(title, {rowKey, trigger} = {}) {
   detailsRow = rowKey;
+  detailsTrigger = trigger;
   $("details-title").textContent = title;
   $("details-content").replaceChildren();
   $("details-dialog").showModal();
 }
 
-function openStatusHelp() {
-  openDetails("状態の説明");
+function openStatusHelp(event) {
+  openDetails("状態の説明", {trigger: event.currentTarget});
   const guide = node("div", undefined, "status-guide");
   for (const [category, {color, label}] of Object.entries(statusCategories)) {
     const section = node("section", undefined, "status-guide-section");
@@ -346,8 +372,25 @@ function openStatusHelp() {
   $("details-content").append(guide);
 }
 
+function openUsageHelp(event) {
+  openDetails("使用率の色の説明", {trigger: event.currentTarget});
+  const guide = node("ul", undefined, "usage-guide");
+  for (const [index, {id, min, color}] of usageLevels.entries()) {
+    const next = usageLevels[index + 1];
+    const lower = min ? `${min}%以上` : "";
+    const upper = next ? `${next.min}%未満` : "";
+    const marker = node("span", undefined, "usage-swatch usage-level");
+    marker.dataset.level = id;
+    marker.setAttribute("aria-hidden", "true");
+    const item = node("li");
+    item.append(marker, node("span", `${lower}${upper} · ${color}`));
+    guide.append(item);
+  }
+  $("details-content").append(guide);
+}
+
 async function openUserMessages(row) {
-  openDetails("直近のユーザーメッセージ", keyFor(row));
+  openDetails("直近のユーザーメッセージ", {rowKey: keyFor(row)});
   const context = node("p", providers[row.provider][0] + " · " + row.title, "project");
   const loading = node("p", "読み込み中…");
   loading.setAttribute("role", "status");
@@ -377,18 +420,38 @@ async function openUserMessages(row) {
   }
 }
 
-function projectEntry(value, label, icon) {
+function projectIcon(kind) {
+  const icon = lineIcon(projectIcons[kind], `project-icon ${kind}-icon`);
+  if (kind === "branch") {
+    const dots = document.createElementNS(icon.namespaceURI, "path");
+    dots.setAttribute("class", "branch-dots");
+    dots.setAttribute("d", "M6 9a3 3 0 1 1 0-6 3 3 0 0 1 0 6zm0 12a3 3 0 1 1 0-6 3 3 0 0 1 0 6zM18 9a3 3 0 1 1 0-6 3 3 0 0 1 0 6z");
+    icon.append(dots);
+  }
+  return icon;
+}
+
+function projectEntry(value, label, kind) {
   const entry = node("span", undefined, "project-entry");
   entry.title = label;
-  entry.append(lineIcon(icon, "project-icon"), node("span", label + " ", "visually-hidden"), node("span", value));
+  entry.append(projectIcon(kind), node("span", label + " ", "visually-hidden"), node("span", value));
   return entry;
+}
+
+function timestampLine(label, value) {
+  const line = node("span", undefined, "timestamp");
+  const date = value ? new Date(value) : null;
+  const time = node(date ? "time" : "span", date ? dateFormat.format(date) : "—");
+  if (date) time.dateTime = date.toISOString();
+  line.append(node("span", label), time);
+  return line;
 }
 
 function rowNode(row) {
   const tr = node("tr");
   tr.dataset.key = keyFor(row);
   if (view === "cleanup") {
-    const checkCell = node("td");
+    const checkCell = node("td", undefined, "select-cell");
     const check = node("input");
     check.type = "checkbox";
     check.checked = selected.has(keyFor(row));
@@ -401,14 +464,20 @@ function rowNode(row) {
     checkCell.append(check);
     tr.append(checkCell);
   }
-  const product = node("td", undefined, "provider-cell");
-  product.append(labelBadge(row.provider, true));
   const session = node("td");
-  session.append(node("div", row.title, "title"));
+  const heading = node("div", undefined, "session-heading");
+  const title = node("div", row.title, "title");
+  if (row.conversationEmpty) {
+    const badge = node("span", undefined, "conversation-empty");
+    badge.append(lineIcon("M4 4h16v12H9l-5 4z", "project-icon"), node("span", "やり取りなし"));
+    title.append(badge);
+  }
+  heading.append(labelBadge(row.provider, true), title);
+  session.append(heading);
   if (row.project || row.branch) {
     const project = node("p", undefined, "project project-meta");
-    if (row.project) project.append(projectEntry(row.project, "フォルダ", projectIcons.folder));
-    if (row.branch) project.append(projectEntry(row.branch, "ブランチ", projectIcons.branch));
+    if (row.project) project.append(projectEntry(row.project, "フォルダ", "folder"));
+    if (row.branch) project.append(projectEntry(row.branch, "ブランチ", "branch"));
     session.append(project);
   }
   if (row.historyAvailable) {
@@ -419,41 +488,56 @@ function rowNode(row) {
   }
   if (view === "cleanup") session.append(node("p", `最終更新から ${Math.floor((Date.now() - row.updated) / day)} 日経過`, "project"));
   if (view === "archive" && row.archivedUntil) {
-    session.append(node("p", "保護期限 " + dateFormat.format(row.archivedUntil), "project"));
+    const deadline = node("p", "保護期限 " + dateFormat.format(row.archivedUntil), "project");
+    const remainingDays = Math.ceil((row.archivedUntil - Date.now()) / day);
+    deadline.append(" ", node("span", remainingDays > 0 ? `あと${remainingDays}日` : "期限切れ", "archive-remaining"));
+    session.append(deadline);
   }
   const state = node("td", undefined, "state-cell");
-  const time = node(row.updated ? "time" : "span", row.updated ? dateFormat.format(row.updated) : "—", "timestamp");
-  if (row.updated) time.dateTime = new Date(row.updated).toISOString();
-  state.append(stateBadge(row.status), time);
+  const summary = node("div", undefined, "state-summary");
+  const age = node("span", undefined, "session-elapsed");
+  if (row.created) {
+    const elapsed = Math.max(0, calendarDay(new Date()) - calendarDay(new Date(row.created)));
+    age.textContent = `（${elapsed}日経過）`;
+  }
+  summary.append(stateBadge(row.status), age);
+  state.append(summary, timestampLine("開始", row.created), timestampLine("最終更新", row.updated));
   const actions = node("td", undefined, "actions-cell");
   const group = node("div", undefined, "row-actions");
   actions.append(group);
   if (row.historyAvailable) {
+    const updateActions = node("div", undefined, "action-row");
+    const organizeActions = node("div", undefined, "action-row");
     if (row.status === "unread") {
       const control = actionButton("read", () => act("read", [row]));
       control.disabled = !row.replyId || row.replyId.startsWith("event:");
       if (control.disabled) control.title = "返信が履歴に保存されるのを待っています";
-      group.append(control);
+      updateActions.append(control);
     }
     if (view !== "cleanup") {
-      group.append(actionButton("rename", () => openDialog("rename", [row])));
-      if (row.archived) group.append(actionButton("restore", () => act("restore", [row])));
-      else if (!["processing", "permission", "awaiting_choice"].includes(row.status)) {
-        group.append(actionButton("archive", () => openDialog("archive", [row])));
-      }
+      updateActions.append(actionButton("rename", () => openDialog("rename", [row])));
+    }
+    if (row.archived && view !== "cleanup") {
+      organizeActions.append(actionButton("restore", () => act("restore", [row])));
+    } else if (!["processing", "permission", "awaiting_choice"].includes(row.status)) {
+      organizeActions.append(actionButton("archive", () => openDialog("archive", [row])));
     }
     if (!row.active && (!row.archivedUntil || row.archivedUntil <= Date.now())) {
-      group.append(actionButton("delete", () => openDialog("delete", [row])));
+      organizeActions.append(actionButton("delete", () => openDialog("delete", [row])));
     }
+    group.append(updateActions, organizeActions);
   }
-  tr.append(product, session, state, actions);
+  tr.append(session, state, actions);
   return tr;
 }
 
 function updateSelection(rows) {
   const count = rows.filter((row) => selected.has(keyFor(row))).length;
-  $("batch").disabled = !count;
-  $("batch").textContent = count ? `${count} 件の履歴を削除` : "選択した履歴を削除";
+  for (const button of $("cleanup-actions").querySelectorAll("button")) {
+    const [label] = actionInfo[button.dataset.action];
+    button.disabled = !count;
+    button.textContent = count ? `${count} 件の履歴を${label}` : `選択した履歴を${label}`;
+  }
   $("select-all").checked = rows.length > 0 && count === rows.length;
   $("select-all").indeterminate = count > 0 && count < rows.length;
 }
@@ -463,7 +547,7 @@ function calendarDay(date) {
 }
 
 function renderRows(rows, columns) {
-  const grouping = $("grouping").value;
+  const grouping = $("grouping").querySelector("input:checked").value;
   if (!grouping) return rows.map(rowNode);
 
   const today = calendarDay(new Date());
@@ -495,7 +579,7 @@ function renderRows(rows, columns) {
     const chevron = node("span", undefined, "group-chevron");
     chevron.setAttribute("aria-hidden", "true");
     toggle.append(chevron);
-    if (grouping === "folder") toggle.append(lineIcon(projectIcons.folder, "project-icon"));
+    if (grouping === "folder") toggle.append(projectIcon("folder"));
     toggle.append(node("span", label, "group-label"), node("span", `${group.length} 件`, "group-count"));
     cell.append(toggle);
     heading.append(cell);
@@ -509,7 +593,7 @@ function render() {
   previewObserver.disconnect();
   const rows = visible(snapshot);
   const cleanup = view === "cleanup";
-  $("age-filter").hidden = $("batch").hidden = $("select-column").hidden = !cleanup;
+  $("age-filter").hidden = $("cleanup-actions").hidden = $("select-column").hidden = !cleanup;
   $("total-count").textContent = snapshot.filter((row) => !row.archived).length;
   for (const [category, count] of categoryCounts) {
     count.textContent = snapshot.filter((row) => inCategory(row, category)).length;
@@ -522,7 +606,7 @@ function render() {
   const focusPreview = focused?.matches(".message-preview");
   const actionSelector = "button:not(.message-preview),input";
   const focusIndex = focusRow ? [...focusRow.querySelectorAll(actionSelector)].indexOf(focused) : -1;
-  const next = renderRows(rows, cleanup ? 5 : 4);
+  const next = renderRows(rows, cleanup ? 4 : 3);
   list.replaceChildren(...next);
   for (const container of list.querySelectorAll(".message-previews")) {
     const row = previewRows.get(container);
@@ -560,9 +644,11 @@ async function fetchJson(path, options) {
 function reportProviderErrors(errors, previous, activity, reveal) {
   const current = new Map(Object.entries(errors));
   for (const [provider, detail] of current) {
-    if (reveal || previous.get(provider) !== detail) {
-      const title = providers[provider] ? `${providers[provider][0]} の${activity}` : activity;
-      showError(title, detail, reveal);
+    if (reveal || previous?.get(provider) !== detail) {
+      const title = provider === "codex-unsaved" ? "Codex の未保存セッションの取得" :
+        providers[provider] ? `${providers[provider][0]} の${activity}` : activity;
+      // The first poll may see an error already restored from this tab's storage.
+      showError(title, detail, reveal, {keepTimestamp: !previous && !reveal});
     }
   }
   return current;
@@ -617,13 +703,15 @@ async function refresh(force = false, notify = false) {
 }
 
 function openDialog(action, rows) {
-  pendingDialog = {action, rows};
   const deleting = action === "delete";
   const archiving = action === "archive";
+  pendingDialog = {action, rows, fromCleanup: archiving && view === "cleanup"};
+  const archiveBatch = archiving && rows.length > 1;
   $("dialog-title").textContent = deleting ? "履歴を完全に削除" : archiving ? "セッションをアーカイブ" : "セッション名を変更";
   $("dialog-message").textContent = deleting ?
-    "選択した履歴と、関連するサブエージェントの履歴を完全に削除します。" : rows[0].title;
-  $("dialog-sessions").hidden = !deleting;
+    "選択した履歴と、関連するサブエージェントの履歴を完全に削除します。" :
+    archiveBatch ? `選択した ${rows.length} 件を、指定した期間だけ整理候補から外します。` : rows[0].title;
+  $("dialog-sessions").hidden = !(deleting || archiveBatch);
   $("dialog-sessions").replaceChildren(...rows.map((row) => node("li", providers[row.provider][0] + " · " + row.title)));
   $("title-label").hidden = action !== "rename";
   $("title-input").value = rows[0].title;
@@ -633,15 +721,16 @@ function openDialog(action, rows) {
   $("confirm").className = deleting ? "danger" : "primary";
   $("dialog").showModal();
   if (action === "rename") $("title-input").focus();
+  else if (archiving) $("retention").focus();
   else if (deleting) $("cancel").focus();
 }
 
-async function act(action, rows, value) {
+async function act(action, rows, value, fromCleanup = false) {
   try {
     const data = await fetchJson("api/actions", {
       method: "POST", headers: {"Content-Type": "application/json"},
       body: JSON.stringify({action, items: rows.map(({provider, id, updated, replyId}) => (
-        {provider, id, updated, replyId})), value}),
+        {provider, id, updated, replyId})), value, fromCleanup}),
     });
     for (const result of data.results) {
       if (result.ok) selected.delete(keyFor(result));
@@ -651,7 +740,8 @@ async function act(action, rows, value) {
       }
     }
     if (data.results.every((result) => result.ok)) {
-      showToast(action === "delete" ? `${rows.length} 件の履歴を削除しました。` : "更新しました。");
+      const completed = action === "delete" || action === "archive";
+      showToast(completed ? `${rows.length} 件の履歴を${actionInfo[action][0]}しました。` : "更新しました。");
     }
   } catch (error) {
     showError("セッション操作", error.message, true);
@@ -669,41 +759,80 @@ for (const [category, {label}] of Object.entries(statusCategories)) {
   categoryCounts.set(category, count);
 }
 
-$("views").addEventListener("click", (event) => {
-  const tab = event.target.closest("button[data-view]");
-  if (!tab) return;
-  if (view !== tab.dataset.view) openGroups.clear();
-  view = tab.dataset.view;
-  for (const sibling of $("views").querySelectorAll("button")) {
-    if (sibling === tab) sibling.setAttribute("aria-current", "page");
-    else sibling.removeAttribute("aria-current");
+function selectView(nextView) {
+  if (view !== nextView) openGroups.clear();
+  view = nextView;
+  for (const tab of $("views").querySelectorAll("button[data-view]")) {
+    if (tab.dataset.view === view) tab.setAttribute("aria-current", "page");
+    else tab.removeAttribute("aria-current");
   }
   $("heading").textContent = statusCategories[view]?.label || {
     all: "セッション", cleanup: "古いセッションの整理",
   }[view];
   selected.clear();
   render();
-});
-for (const id of ["search", "provider", "days"]) {
-  $(id).addEventListener("input", () => { selected.clear(); render(); });
 }
-$("grouping").addEventListener("change", () => {
-  openGroups.clear();
+
+function rememberGrouping(value) {
   try {
-    localStorage.setItem(groupingStorageKey, $("grouping").value);
+    localStorage.setItem(groupingStorageKey, value);
   } catch {
     // Grouping also works when browser storage is unavailable.
   }
+}
+
+function resetFilters() {
+  $("search-filters").reset();
+  openGroups.clear();
+  rememberGrouping($("grouping").querySelector("input:checked").value);
+  selectView(view === "cleanup" ? "cleanup" : "all");
+}
+
+$("views").addEventListener("click", (event) => {
+  const tab = event.target.closest("button[data-view]");
+  if (tab) selectView(tab.dataset.view);
+});
+for (const [provider, [name]] of Object.entries(providers)) {
+  const option = node("label");
+  const input = node("input");
+  input.type = "checkbox";
+  input.value = provider;
+  input.defaultChecked = true;
+  input.setAttribute("aria-label", name);
+  option.append(input, labelBadge(provider, true));
+  $("provider-filters").append(option);
+}
+for (const id of ["search", "provider-filters", "days"]) {
+  $(id).addEventListener("input", () => { selected.clear(); render(); });
+}
+$("grouping").addEventListener("change", (event) => {
+  openGroups.clear();
+  rememberGrouping(event.target.value);
   render();
+});
+$("search-filters").addEventListener("submit", (event) => event.preventDefault());
+$("reset-filters").append(lineIcon("M3 3v6h6M3.5 9a9 9 0 1 1-.5 6"));
+$("reset-filters").addEventListener("click", resetFilters);
+document.addEventListener("keydown", (event) => {
+  if (!event.altKey || event.shiftKey || event.ctrlKey || event.metaKey || event.code !== "KeyR") return;
+  if (event.defaultPrevented || event.repeat || event.isComposing || document.querySelector("dialog[open]")) return;
+  event.preventDefault();
+  resetFilters();
 });
 $("select-all").addEventListener("change", () => {
-  selected = new Set($("select-all").checked ? visible(snapshot).slice(0, 100).map(keyFor) : []);
+  selected = new Set($("select-all").checked ? visible(snapshot).slice(0, batchLimit).map(keyFor) : []);
   render();
 });
-$("batch").addEventListener("click", () => {
+$("cleanup-actions").addEventListener("click", (event) => {
+  const button = event.target.closest("button[data-action]");
+  if (!button) return;
+  const action = button.dataset.action;
+  const [label] = actionInfo[action];
   const rows = visible(snapshot).filter((row) => selected.has(keyFor(row)));
-  if (rows.length > 100) return showError("履歴の削除", "一度に削除できるのは 100 件です。", true);
-  if (rows.length) openDialog("delete", rows);
+  if (rows.length > batchLimit) {
+    return showError(`履歴の${label}`, `一度に${label}できるのは ${batchLimit} 件です。`, true);
+  }
+  if (rows.length) openDialog(action, rows);
 });
 $("refresh").addEventListener("click", () => {
   if (loading) return;
@@ -711,26 +840,26 @@ $("refresh").addEventListener("click", () => {
   refreshRateLimits(true);
 });
 $("status-help").addEventListener("click", openStatusHelp);
+$("usage-help").addEventListener("click", openUsageHelp);
 $("details-dialog").addEventListener("close", () => {
   detailsRequest?.abort();
   detailsRequest = undefined;
   if (detailsRow) {
     const row = [...$("sessions").rows].find((row) => row.dataset.key === detailsRow);
     row?.querySelector(".message-preview")?.focus({preventScroll: true});
-  } else {
-    $("status-help").focus();
-  }
+  } else detailsTrigger?.focus({preventScroll: true});
   detailsRow = undefined;
+  detailsTrigger = undefined;
 });
 $("cancel").addEventListener("click", () => $("dialog").close());
 $("dialog-form").addEventListener("submit", (event) => {
   event.preventDefault();
-  const {action, rows} = pendingDialog;
+  const {action, rows, fromCleanup} = pendingDialog;
   const value = action === "rename" ? $("title-input").value.trim() :
     action === "archive" ? Number($("retention").value) : undefined;
   if (action === "rename" && !value) return $("title-input").focus();
   $("dialog").close();
-  act(action, rows, value);
+  act(action, rows, value, fromCleanup);
 });
 document.addEventListener("visibilitychange", () => {
   if (document.hidden) return;
@@ -741,15 +870,21 @@ setInterval(() => { if (!document.hidden) refresh(); }, 2000);
 setInterval(() => { if (!document.hidden) refreshRateLimits(); }, 15000);
 try {
   for (const entry of JSON.parse(sessionStorage.getItem(errorStorageKey) || "[]")) {
-    const [title, detail] = JSON.parse(entry);
-    showError(title, detail);
+    if (typeof entry === "string") {
+      const [title, detail] = JSON.parse(entry);
+      showError(title, detail, false, {occurredAt: null});
+    } else {
+      const {title, detail, occurredAt} = entry;
+      showError(title, detail, false, {occurredAt: Number.isFinite(occurredAt) ? occurredAt : null});
+    }
   }
 } catch {
   // A saved error is optional when opening the page.
 }
 try {
   const savedGrouping = localStorage.getItem(groupingStorageKey);
-  if (savedGrouping === "elapsed" || savedGrouping === "folder") $("grouping").value = savedGrouping;
+  const option = [...$("grouping").querySelectorAll("input")].find((input) => input.value === savedGrouping);
+  if (option) option.checked = true;
 } catch {
   // Grouping starts off when browser storage is unavailable.
 }
