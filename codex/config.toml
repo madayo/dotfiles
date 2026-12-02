@@ -1,5 +1,5 @@
 # 使用モデル
-model = "gpt-6.1-sol"
+model = "gpt-6.2-sol"
 
 # 日常的な開発作業向け。
 # 必要に応じて minimal / low / medium / high / xhigh に変更可能。
