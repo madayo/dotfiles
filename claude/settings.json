@@ -40,7 +40,7 @@
     ],
     "disableBypassPermissionsMode": "disable"
   },
-  "model": "opusplan",
+  "model": "sonnet",
   "hooks": {
     "PreToolUse": [
       {
