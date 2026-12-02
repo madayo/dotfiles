@@ -19,7 +19,8 @@
       "Bash(gh pr comment *)",
       "Bash(gh api *)",
       "Bash(gh get-comments:*)",
-      "WebFetch(domain:dev.classmethod.jp)"
+      "WebFetch(domain:dev.classmethod.jp)",
+      "WebFetch(domain:code.claude.com)"
     ],
     "deny": [
       "Bash(rm -rf *)",
