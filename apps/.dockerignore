@@ -1,0 +1,10 @@
+**/.git
+**/.gitignore
+**/__pycache__
+**/.env
+**/.env.*
+**/*.pyc
+**/*.sqlite*
+compose.yaml
+Dockerfile
+.dockerignore

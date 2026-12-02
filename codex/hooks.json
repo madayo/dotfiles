@@ -12,6 +12,43 @@
         ]
       }
     ],
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"$HOME/dotfiles/bin/ai/session-dashboard/hook.py\" codex",
+            "timeout": 3,
+            "statusMessage": "Tracking Codex session"
+          }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "request_user_input",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"$HOME/dotfiles/bin/ai/session-dashboard/hook.py\" codex",
+            "timeout": 3,
+            "statusMessage": "Tracking Codex input request"
+          }
+        ]
+      }
+    ],
+    "Interrupt": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"$HOME/dotfiles/bin/ai/session-dashboard/hook.py\" codex",
+            "timeout": 1,
+            "statusMessage": "Updating Codex session"
+          }
+        ]
+      }
+    ],
     "Stop": [
       {
         "hooks": [

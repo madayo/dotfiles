@@ -48,3 +48,7 @@ VS Code では `.github/copilot-instructions.md` が workspace instruction と�
 	}
 }
 ```
+
+## ローカルアプリ
+
+セットアップ、アプリの追加方法、各アプリの使い方はローカルアプリの README を参照してください。 [ローカルアプリ](apps/README.md)
