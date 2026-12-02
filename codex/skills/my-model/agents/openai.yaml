@@ -1,0 +1,6 @@
+interface:
+  display_name: "my-model"
+  short_description: "Recommend a model and reasoning effort for a goal."
+  default_prompt: "Use $my-model to recommend a model and reasoning effort for this goal."
+policy:
+  allow_implicit_invocation: false
