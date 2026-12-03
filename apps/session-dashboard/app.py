@@ -158,16 +158,18 @@ class Dashboard:
             preferences = {
                 (r["provider"], r["id"]): r for r in conn.execute("SELECT * FROM preferences")
             }
+        live_activity_error = None
         try:
             runtime = history.bridge("local/activity")
             opened = {tuple(key) for key in runtime["open"]}
             choices = set(runtime["codexChoices"])
             claude_live = {record["sessionId"]: record for record in runtime.get("claudeSessions", [])}
-        except (OSError, ValueError, RuntimeError):
+        except (OSError, ValueError, RuntimeError) as error:
+            live_activity_error = error
             opened = {key for key, record in events.items() if record["open"]}
             choices = set()
             claude_live = {}
-        return events, preferences, opened, choices, claude_live
+        return events, preferences, opened, choices, claude_live, live_activity_error
 
     def reply(self, row, event):
         key = (row["provider"], row["id"])
@@ -208,7 +210,7 @@ class Dashboard:
         codex_loaded, codex_loaded_error = self.loaded_codex.snapshot(force)
         with self.lock:
             self.sync(force)
-            events, preferences, opened, choices, claude_live = self.state()
+            events, preferences, opened, choices, claude_live, _ = self.state()
             rows = []
             for provider in PROVIDERS:
                 records = self.histories[provider].copy()
@@ -321,13 +323,13 @@ class Dashboard:
                 ON CONFLICT(provider,id) DO UPDATE SET read_reply=excluded.read_reply
             """, (*key, reply_id))
 
-    def mutate(self, action, items, value, *, from_cleanup=False):
+    def mutate(self, action, items, value, *, from_cleanup=False, confirmed_archive_until=None):
         with self.lock:
             if not flush_events():
                 return [{**item, "ok": False, "error": "セッション状態を同期中です。もう一度お試しください。"}
                         for item in items]
             self.sync(force=True)
-            events, _, opened, _, _ = self.state()
+            events, _, opened, _, _, live_activity_error = self.state()
             result = []
             for item in items:
                 provider, session_id = item["provider"], item["id"]
@@ -350,8 +352,16 @@ class Dashboard:
                                 (activity and activity["open"] and
                                  (key not in events or activity["changed"] != events[key]["changed"]))):
                                 raise Conflict("CUI で開いているセッションです。")
-                            if prefs and (prefs["archived_until"] or 0) > now:
+                            archived_until = prefs["archived_until"] if prefs else None
+                            if confirmed_archive_until is not None and confirmed_archive_until != archived_until:
+                                raise Conflict("アーカイブの保護期限が変わりました。もう一度確認してください。")
+                            if (archived_until or 0) > now and confirmed_archive_until is None:
                                 raise Conflict("アーカイブの保存期限内です。")
+                            if archived_until is not None and live_activity_error is not None:
+                                raise Conflict(
+                                    "CUI の稼働状態を確認できません。しばらくしてからもう一度お試しください。\n"
+                                    + error_detail(live_activity_error)
+                                ) from live_activity_error
                             if item.get("updated") != row["updated"]:
                                 raise Conflict("履歴が更新されました。もう一度確認してください。")
                         history.delete(*key)
@@ -467,6 +477,12 @@ class Application:
             from_cleanup = payload.get("fromCleanup", False)
             if type(from_cleanup) is not bool:
                 raise ValueError("整理画面からの操作かどうかは真偽値で指定してください。")
+            confirmed_archive_until = payload.get("confirmedArchiveUntil")
+            if confirmed_archive_until is not None and (
+                action != "delete" or len(items) != 1 or from_cleanup or
+                type(confirmed_archive_until) is not int or confirmed_archive_until <= 0
+            ):
+                raise ValueError("保護期限を指定できるのはアーカイブの個別削除です。")
             if action == "rename" and (
                 not isinstance(value, str) or not 1 <= len(value.strip()) <= 200 or
                 any(ord(character) < 32 for character in value)
@@ -477,7 +493,9 @@ class Application:
         except (ValueError, AttributeError, KeyError, TypeError) as error:
             return request.respond(HTTPStatus.BAD_REQUEST, {"error": error_detail(error)})
         try:
-            results = self.dashboard.mutate(action, items, value, from_cleanup=from_cleanup)
+            results = self.dashboard.mutate(
+                action, items, value, from_cleanup=from_cleanup, confirmed_archive_until=confirmed_archive_until,
+            )
         except Exception as error:
             logging.exception("Dashboard action request failed")
             return request.respond(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": error_detail(error)})

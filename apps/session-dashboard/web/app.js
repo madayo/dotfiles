@@ -522,7 +522,7 @@ function rowNode(row) {
     } else if (!["processing", "permission", "awaiting_choice"].includes(row.status)) {
       organizeActions.append(actionButton("archive", () => openDialog("archive", [row])));
     }
-    if (!row.active && (!row.archivedUntil || row.archivedUntil <= Date.now())) {
+    if (!row.active && (view === "archive" || !(row.archivedUntil > Date.now()))) {
       organizeActions.append(actionButton("delete", () => openDialog("delete", [row])));
     }
     group.append(updateActions, organizeActions);
@@ -705,12 +705,17 @@ async function refresh(force = false, notify = false) {
 function openDialog(action, rows) {
   const deleting = action === "delete";
   const archiving = action === "archive";
-  pendingDialog = {action, rows, fromCleanup: archiving && view === "cleanup"};
+  const confirmedArchiveUntil = deleting && view === "archive" ?
+    rows[0].archivedUntil ?? undefined : undefined;
+  pendingDialog = {action, rows, fromCleanup: archiving && view === "cleanup", confirmedArchiveUntil};
   const archiveBatch = archiving && rows.length > 1;
   $("dialog-title").textContent = deleting ? "履歴を完全に削除" : archiving ? "セッションをアーカイブ" : "セッション名を変更";
   $("dialog-message").textContent = deleting ?
     "選択した履歴と、関連するサブエージェントの履歴を完全に削除します。" :
     archiveBatch ? `選択した ${rows.length} 件を、指定した期間だけ整理候補から外します。` : rows[0].title;
+  if (confirmedArchiveUntil !== undefined) {
+    $("dialog-message").prepend(`アーカイブの保護期限は ${dateFormat.format(confirmedArchiveUntil)} です。`);
+  }
   $("dialog-sessions").hidden = !(deleting || archiveBatch);
   $("dialog-sessions").replaceChildren(...rows.map((row) => node("li", providers[row.provider][0] + " · " + row.title)));
   $("title-label").hidden = action !== "rename";
@@ -725,12 +730,12 @@ function openDialog(action, rows) {
   else if (deleting) $("cancel").focus();
 }
 
-async function act(action, rows, value, fromCleanup = false) {
+async function act(action, rows, value, {fromCleanup = false, confirmedArchiveUntil} = {}) {
   try {
     const data = await fetchJson("api/actions", {
       method: "POST", headers: {"Content-Type": "application/json"},
       body: JSON.stringify({action, items: rows.map(({provider, id, updated, replyId}) => (
-        {provider, id, updated, replyId})), value, fromCleanup}),
+        {provider, id, updated, replyId})), value, fromCleanup, confirmedArchiveUntil}),
     });
     for (const result of data.results) {
       if (result.ok) selected.delete(keyFor(result));
@@ -854,12 +859,12 @@ $("details-dialog").addEventListener("close", () => {
 $("cancel").addEventListener("click", () => $("dialog").close());
 $("dialog-form").addEventListener("submit", (event) => {
   event.preventDefault();
-  const {action, rows, fromCleanup} = pendingDialog;
+  const {action, rows, ...options} = pendingDialog;
   const value = action === "rename" ? $("title-input").value.trim() :
     action === "archive" ? Number($("retention").value) : undefined;
   if (action === "rename" && !value) return $("title-input").focus();
   $("dialog").close();
-  act(action, rows, value, fromCleanup);
+  act(action, rows, value, options);
 });
 document.addEventListener("visibilitychange", () => {
   if (document.hidden) return;
