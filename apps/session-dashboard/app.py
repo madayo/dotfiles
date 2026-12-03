@@ -152,26 +152,24 @@ class Dashboard:
         record["conversationEmpty"] = empty
         return record
 
-    def state(self, *, require_live_activity=False):
+    def state(self):
         with database() as conn:
             events = {(r["provider"], r["id"]): r for r in conn.execute("SELECT * FROM activity")}
             preferences = {
                 (r["provider"], r["id"]): r for r in conn.execute("SELECT * FROM preferences")
             }
+        live_activity_error = None
         try:
             runtime = history.bridge("local/activity")
             opened = {tuple(key) for key in runtime["open"]}
             choices = set(runtime["codexChoices"])
             claude_live = {record["sessionId"]: record for record in runtime.get("claudeSessions", [])}
         except (OSError, ValueError, RuntimeError) as error:
-            if require_live_activity:
-                raise Conflict(
-                    f"CUI の稼働状態を確認できません。しばらくしてからもう一度お試しください。\n{error_detail(error)}"
-                ) from error
+            live_activity_error = error
             opened = {key for key, record in events.items() if record["open"]}
             choices = set()
             claude_live = {}
-        return events, preferences, opened, choices, claude_live
+        return events, preferences, opened, choices, claude_live, live_activity_error
 
     def reply(self, row, event):
         key = (row["provider"], row["id"])
@@ -212,7 +210,7 @@ class Dashboard:
         codex_loaded, codex_loaded_error = self.loaded_codex.snapshot(force)
         with self.lock:
             self.sync(force)
-            events, preferences, opened, choices, claude_live = self.state()
+            events, preferences, opened, choices, claude_live, _ = self.state()
             rows = []
             for provider in PROVIDERS:
                 records = self.histories[provider].copy()
@@ -331,10 +329,7 @@ class Dashboard:
                 return [{**item, "ok": False, "error": "セッション状態を同期中です。もう一度お試しください。"}
                         for item in items]
             self.sync(force=True)
-            try:
-                events, _, opened, _, _ = self.state(require_live_activity=confirmed_archive_until is not None)
-            except Conflict as error:
-                return [{**item, "ok": False, "error": error_detail(error)} for item in items]
+            events, _, opened, _, _, live_activity_error = self.state()
             result = []
             for item in items:
                 provider, session_id = item["provider"], item["id"]
@@ -362,6 +357,11 @@ class Dashboard:
                                 raise Conflict("アーカイブの保護期限が変わりました。もう一度確認してください。")
                             if (archived_until or 0) > now and confirmed_archive_until is None:
                                 raise Conflict("アーカイブの保存期限内です。")
+                            if archived_until is not None and live_activity_error is not None:
+                                raise Conflict(
+                                    "CUI の稼働状態を確認できません。しばらくしてからもう一度お試しください。\n"
+                                    + error_detail(live_activity_error)
+                                ) from live_activity_error
                             if item.get("updated") != row["updated"]:
                                 raise Conflict("履歴が更新されました。もう一度確認してください。")
                         history.delete(*key)
