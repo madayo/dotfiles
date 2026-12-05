@@ -24,6 +24,11 @@ make_symbolic_links ~/dotfiles/codex/hooks.json ~/.codex/hooks.json
 # ディレクトリごと置換せず、dotfiles 管理したい個別 skill だけをリンクする。
 mkdir -p ~/.codex/skills
 make_symbolic_links ~/dotfiles/codex/skills/my-model ~/.codex/skills/my-model
+checkup_skill_source=~/dotfiles/codex/skills/my-ai-rules-checkup
+checkup_skill_link=~/.codex/skills/my-ai-rules-checkup
+if ! [[ -L "$checkup_skill_link" && "$checkup_skill_link" -ef "$checkup_skill_source" ]]; then
+  make_symbolic_links "$checkup_skill_source" "$checkup_skill_link"
+fi
 make_symbolic_links ~/dotfiles/codex/skills/my-pr ~/.codex/skills/my-pr
 make_symbolic_links ~/dotfiles/codex/skills/my-review ~/.codex/skills/my-review
 make_symbolic_links ~/dotfiles/codex/skills/my-investigate ~/.codex/skills/my-investigate
