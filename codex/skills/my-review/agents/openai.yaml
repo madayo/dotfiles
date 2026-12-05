@@ -1,4 +1,4 @@
 interface:
   display_name: "my-review"
   short_description: "Present a review plan, reuse prior results, and run the review."
-  default_prompt: "Use $my-review to assess changes against master or main and prior reviews, interpret any additional instructions, present each review's model and reasoning effort, and run the review after my decision on the main session's recommended settings; reuse that decision within the same task if the recommendation is unchanged."
+  default_prompt: "Use $my-review to determine the scope, reuse applicable prior reviews, and present the review plan with each review's model and reasoning effort. Keep the main session's settings and proceed once the scope is clear."
