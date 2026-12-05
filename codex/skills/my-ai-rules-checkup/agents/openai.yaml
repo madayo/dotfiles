@@ -1,0 +1,6 @@
+interface:
+  display_name: "my-ai-rules-checkup"
+  short_description: "Review Codex operating rules and propose changes."
+  default_prompt: "Use $my-ai-rules-checkup to review my Codex operating rules and propose changes."
+policy:
+  allow_implicit_invocation: false
