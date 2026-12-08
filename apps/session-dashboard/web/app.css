@@ -32,11 +32,10 @@ h1{font-size:clamp(1.7rem,calc(4vw * var(--font-scale)),2.4rem);letter-spacing:-
 h2{font-size:1.35rem}
 .sync{font-size:.875rem;color:var(--muted);font-variant-numeric:tabular-nums}
 nav{display:flex;align-items:center;gap:.35rem .75rem;margin-bottom:.75rem}
+.status-filter-controls{position:relative;flex:1 1 auto;min-width:0}
 .view-filters{
   display:flex;
   align-items:stretch;
-  flex:1 1 auto;
-  min-width:0;
   overflow-x:auto;
   border-block-end:1px solid #cbd3e1;
 }
@@ -107,13 +106,33 @@ nav [data-view=cleanup]{margin-inline-start:auto;border-color:var(--line)}
 }
 .filters{padding:1rem;display:flex;align-items:center;gap:.6rem;flex-wrap:wrap}
 .search-controls{display:flex;align-items:center;gap:.9rem;flex:1 1 17rem;min-width:0;max-width:23rem}
-.search-controls .icon-action{flex:none}
+.search-reset,.search{position:relative}
+.search-reset{flex:none}
 .search{flex:1;min-width:0;max-width:20rem}
-.search input{width:100%}
+.search input{display:block;width:100%}
+.search-shortcut{
+  position:absolute;
+  inset-block-start:0;
+  inset-inline-end:0;
+  transform:translateY(-50%);
+  padding:.16rem .3rem;
+  border-radius:999px;
+  background:#43517a;
+  color:#fff;
+  font-size:.625rem;
+  line-height:1;
+  white-space:nowrap;
+  pointer-events:none;
+}
+.status-filter-controls .search-shortcut{transform:translateY(-100%)}
+body[data-shortcut-pending] .search-shortcut{background:var(--accent);box-shadow:0 0 0 2px #c8d2f5}
+.search-shortcut-status{position:fixed;z-index:10;inset-block-start:.75rem;inset-inline-end:1rem;margin:0;pointer-events:none}
+.search-shortcut-status:not(:empty){padding:.35rem .6rem;border-radius:4px;background:var(--accent);color:#fff;font-size:.8125rem}
 .filter-options{display:flex;align-items:center;gap:.45rem;font-size:.875rem;white-space:nowrap}
 .filter-options label{display:inline-flex;align-items:center;min-height:38px;gap:.25rem;cursor:pointer}
 .filter-options input{flex:none;margin:0}
 .provider-filters .provider{padding:.2rem .3rem}
+.grouping-filter select{cursor:pointer}
 @media(max-width:680px){.grouping-filter{gap:.35rem;font-size:.8125rem}}
 #age-filter{font-size:.875rem;color:var(--muted)}
 #days{width:5rem}

@@ -26,8 +26,11 @@
       <div id="rate-limits" class="usage-grid"></div>
     </section>
     <nav id="views" aria-label="セッションの表示">
-      <div id="status-filters" class="view-filters" role="group" aria-label="状態フィルター">
-        <button type="button" data-view="all" aria-current="page"><span>すべて</span><span id="total-count" class="view-count"></span></button>
+      <div class="status-filter-controls">
+        <div id="status-filters" class="view-filters" role="toolbar" aria-label="状態フィルター" aria-describedby="focus-status-shortcut">
+          <button type="button" data-view="all" aria-current="page"><span>すべて</span><span id="total-count" class="view-count"></span></button>
+        </div>
+        <kbd id="focus-status-shortcut" class="search-shortcut"><span aria-hidden="true">T</span><span class="visually-hidden">セミコロンを2回押してから T。左右キーで状態を切り替え</span></kbd>
       </div>
       <button type="button" data-view="cleanup">古いセッションの整理</button>
     </nav>
@@ -38,15 +41,23 @@
     <section class="panel" aria-labelledby="heading">
       <form id="search-filters" class="filters">
         <div class="search-controls">
-          <button type="button" id="reset-filters" class="icon-action" title="検索条件をリセット（Alt+R）" aria-label="検索条件をリセット" aria-keyshortcuts="Alt+R"></button>
-          <label class="search"><span class="visually-hidden">セッション検索</span><input id="search" type="search" placeholder="タイトル・プロジェクトを検索"></label>
+          <div class="search-reset">
+            <button type="button" id="reset-filters" class="icon-action" title="検索条件をリセット" aria-label="検索条件をリセット" aria-describedby="reset-search-shortcut"></button>
+            <kbd id="reset-search-shortcut" class="search-shortcut"><span aria-hidden="true">R</span><span class="visually-hidden">セミコロンを2回押してから R</span></kbd>
+          </div>
+          <div class="search">
+            <label for="search" class="visually-hidden">セッション検索</label>
+            <input id="search" type="search" placeholder="タイトル・プロジェクトを検索" aria-describedby="focus-search-shortcut">
+            <kbd id="focus-search-shortcut" class="search-shortcut"><span aria-hidden="true">F</span><span class="visually-hidden">セミコロンを2回押してから F</span></kbd>
+          </div>
         </div>
         <div id="provider-filters" class="filter-options provider-filters" role="group" aria-label="製品"></div>
-        <div id="grouping" class="filter-options grouping-filter" role="group" aria-labelledby="grouping-label">
-          <span id="grouping-label">グループ化</span>
-          <label><input type="radio" name="grouping" value="" checked>なし</label>
-          <label><input type="radio" name="grouping" value="elapsed">経過日数</label>
-          <label><input type="radio" name="grouping" value="folder">フォルダ</label>
+        <div class="filter-options grouping-filter">
+          <select id="grouping" name="grouping" aria-label="グループ化">
+            <option value="">なし</option>
+            <option value="elapsed">経過日数</option>
+            <option value="folder">フォルダ</option>
+          </select>
         </div>
         <label id="age-filter" hidden>最終更新から <input id="days" type="number" min="1" max="3650" value="30"> 日より古い</label>
         <div id="cleanup-actions" class="cleanup-actions" hidden>
@@ -85,6 +96,7 @@
     <div id="details-content"></div>
     <form method="dialog" class="dialog-actions"><button autofocus>閉じる</button></form>
   </dialog>
+  <p id="search-shortcut-status" class="search-shortcut-status" role="status"></p>
   <div id="toasts" class="toast-stack" aria-live="polite" aria-relevant="additions"></div>
 </body>
 </html>
