@@ -43,6 +43,8 @@ const projectIcons = {
 const hour = 3_600_000;
 const day = 24 * hour;
 const batchLimit = 100;
+const shortcutDoublePressMs = 700;
+const shortcutWaitMs = 2000;
 const dateFormat = new Intl.DateTimeFormat("ja-JP", {dateStyle: "short", timeStyle: "short"});
 const timeFormat = new Intl.DateTimeFormat("ja-JP", {timeStyle: "medium"});
 const errorDateFormat = new Intl.DateTimeFormat("ja-JP", {dateStyle: "short", timeStyle: "medium"});
@@ -53,6 +55,8 @@ let snapshot = [];
 let view = "all";
 let selected = new Set();
 let pendingDialog;
+let firstSemicolonAt;
+let searchShortcutTimeout;
 let loading = false;
 let detailsRequest;
 let detailsRow;
@@ -343,6 +347,7 @@ async function updateMessagePreview(container, row) {
 }
 
 function openDetails(title, {rowKey, trigger} = {}) {
+  cancelSearchShortcut();
   detailsRow = rowKey;
   detailsTrigger = trigger;
   $("details-title").textContent = title;
@@ -547,7 +552,7 @@ function calendarDay(date) {
 }
 
 function renderRows(rows, columns) {
-  const grouping = $("grouping").querySelector("input:checked").value;
+  const grouping = $("grouping").value;
   if (!grouping) return rows.map(rowNode);
 
   const today = calendarDay(new Date());
@@ -703,6 +708,7 @@ async function refresh(force = false, notify = false) {
 }
 
 function openDialog(action, rows) {
+  cancelSearchShortcut();
   const deleting = action === "delete";
   const archiving = action === "archive";
   const confirmedArchiveUntil = deleting && view === "archive" ?
@@ -754,13 +760,15 @@ async function act(action, rows, value, {fromCleanup = false, confirmedArchiveUn
   await refresh();
 }
 
+const statusFilters = $("status-filters");
 for (const [category, {label}] of Object.entries(statusCategories)) {
   const tab = node("button", undefined, `category-${category}`);
   tab.type = "button";
+  tab.tabIndex = -1;
   tab.dataset.view = category;
   const count = node("span", undefined, "view-count");
   tab.append(node("span", label), count);
-  $("status-filters").append(tab);
+  statusFilters.append(tab);
   categoryCounts.set(category, count);
 }
 
@@ -768,14 +776,23 @@ function selectView(nextView) {
   if (view !== nextView) openGroups.clear();
   view = nextView;
   for (const tab of $("views").querySelectorAll("button[data-view]")) {
-    if (tab.dataset.view === view) tab.setAttribute("aria-current", "page");
+    const current = tab.dataset.view === view;
+    if (current) tab.setAttribute("aria-current", "page");
     else tab.removeAttribute("aria-current");
+    if (tab.dataset.view !== "cleanup") {
+      tab.tabIndex = current || (view === "cleanup" && tab.dataset.view === "all") ? 0 : -1;
+    }
   }
   $("heading").textContent = statusCategories[view]?.label || {
     all: "セッション", cleanup: "古いセッションの整理",
   }[view];
   selected.clear();
   render();
+}
+
+function focusStatusFilter(tab = statusFilters.querySelector("button[aria-current=page]") ?? statusFilters.querySelector("button")) {
+  tab.focus({preventScroll: true});
+  tab.scrollIntoView({block: "nearest", inline: "nearest"});
 }
 
 function rememberGrouping(value) {
@@ -789,13 +806,35 @@ function rememberGrouping(value) {
 function resetFilters() {
   $("search-filters").reset();
   openGroups.clear();
-  rememberGrouping($("grouping").querySelector("input:checked").value);
+  rememberGrouping($("grouping").value);
   selectView(view === "cleanup" ? "cleanup" : "all");
+  if (view === "all") statusFilters.scrollLeft = 0;
+}
+
+function cancelSearchShortcut() {
+  firstSemicolonAt = undefined;
+  if (searchShortcutTimeout === undefined) return;
+  clearTimeout(searchShortcutTimeout);
+  searchShortcutTimeout = undefined;
+  document.body.removeAttribute("data-shortcut-pending");
+  $("search-shortcut-status").textContent = "";
 }
 
 $("views").addEventListener("click", (event) => {
   const tab = event.target.closest("button[data-view]");
   if (tab) selectView(tab.dataset.view);
+});
+statusFilters.addEventListener("keydown", (event) => {
+  const tab = event.target;
+  if (!(tab instanceof HTMLButtonElement) || event.defaultPrevented || event.isComposing ||
+      event.ctrlKey || event.altKey || event.shiftKey || event.metaKey) return;
+  if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+  event.preventDefault();
+  const tabs = [...statusFilters.querySelectorAll("button[data-view]")];
+  const step = event.key === "ArrowLeft" ? -1 : 1;
+  const next = tabs[(tabs.indexOf(tab) + step + tabs.length) % tabs.length];
+  selectView(next.dataset.view);
+  focusStatusFilter(next);
 });
 for (const [provider, [name]] of Object.entries(providers)) {
   const option = node("label");
@@ -819,11 +858,58 @@ $("search-filters").addEventListener("submit", (event) => event.preventDefault()
 $("reset-filters").append(lineIcon("M3 3v6h6M3.5 9a9 9 0 1 1-.5 6"));
 $("reset-filters").addEventListener("click", resetFilters);
 document.addEventListener("keydown", (event) => {
-  if (!event.altKey || event.shiftKey || event.ctrlKey || event.metaKey || event.code !== "KeyR") return;
-  if (event.defaultPrevented || event.repeat || event.isComposing || document.querySelector("dialog[open]")) return;
+  if (event.repeat) return;
+  if (event.defaultPrevented || event.isComposing || event.key === "Process" ||
+      event.ctrlKey || event.altKey || event.shiftKey || event.metaKey ||
+      document.hidden || document.querySelector("dialog[open]")) {
+    cancelSearchShortcut();
+    return;
+  }
+  if (event.key === "Escape") {
+    const focused = document.activeElement;
+    const hasFocusedControl = focused instanceof HTMLElement && focused !== document.body;
+    if (hasFocusedControl || searchShortcutTimeout !== undefined) event.preventDefault();
+    cancelSearchShortcut();
+    if (hasFocusedControl) focused.blur();
+    return;
+  }
+  const target = event.target;
+  if (target instanceof HTMLElement && (
+    target.isContentEditable || target.matches("textarea, input:not([type=checkbox], [type=radio])")
+  )) {
+    cancelSearchShortcut();
+    return;
+  }
+  if (searchShortcutTimeout !== undefined) {
+    cancelSearchShortcut();
+    const key = event.key.toLowerCase();
+    if (key === "f" || key === "r" || key === "t") event.preventDefault();
+    if (key === "f") $("search").focus();
+    if (key === "r") {
+      resetFilters();
+      if (view === "all" && statusFilters.contains(target)) focusStatusFilter();
+    }
+    if (key === "t") focusStatusFilter();
+    return;
+  }
+  if (event.key !== ";") {
+    firstSemicolonAt = undefined;
+    return;
+  }
   event.preventDefault();
-  resetFilters();
+  const now = performance.now();
+  if (firstSemicolonAt === undefined || now - firstSemicolonAt > shortcutDoublePressMs) {
+    firstSemicolonAt = now;
+    return;
+  }
+  firstSemicolonAt = undefined;
+  document.body.setAttribute("data-shortcut-pending", "");
+  $("search-shortcut-status").textContent = "ショートカット入力待ち（F / R / T）";
+  searchShortcutTimeout = setTimeout(cancelSearchShortcut, shortcutWaitMs);
 });
+document.addEventListener("compositionstart", cancelSearchShortcut);
+document.addEventListener("pointerdown", cancelSearchShortcut);
+window.addEventListener("blur", cancelSearchShortcut);
 $("select-all").addEventListener("change", () => {
   selected = new Set($("select-all").checked ? visible(snapshot).slice(0, batchLimit).map(keyFor) : []);
   render();
@@ -867,7 +953,10 @@ $("dialog-form").addEventListener("submit", (event) => {
   act(action, rows, value, options);
 });
 document.addEventListener("visibilitychange", () => {
-  if (document.hidden) return;
+  if (document.hidden) {
+    cancelSearchShortcut();
+    return;
+  }
   refresh(true);
   refreshRateLimits();
 });
@@ -888,8 +977,8 @@ try {
 }
 try {
   const savedGrouping = localStorage.getItem(groupingStorageKey);
-  const option = [...$("grouping").querySelectorAll("input")].find((input) => input.value === savedGrouping);
-  if (option) option.checked = true;
+  const grouping = $("grouping");
+  if ([...grouping.options].some((option) => option.value === savedGrouping)) grouping.value = savedGrouping;
 } catch {
   // Grouping starts off when browser storage is unavailable.
 }
