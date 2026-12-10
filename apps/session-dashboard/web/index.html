@@ -14,10 +14,11 @@
   </header>
   <main>
     <div class="heading">
-      <h1 id="heading">セッション</h1>
+      <h1 id="heading">セッション一覧</h1>
       <div class="heading-actions">
-        <button type="button" id="status-help" aria-haspopup="dialog">状態の説明</button>
-        <button type="button" id="usage-help" aria-haspopup="dialog">使用率の色の説明</button>
+        <button type="button" id="status-help" aria-label="状態の説明" aria-haspopup="dialog">状態 <span class="info-mark" aria-hidden="true">ⓘ</span></button>
+        <button type="button" id="usage-help" aria-label="使用率の色の説明" aria-haspopup="dialog">使用率の色 <span class="info-mark" aria-hidden="true">ⓘ</span></button>
+        <button type="button" id="cleanup-view">セッションの整理</button>
         <span id="sync" class="sync" role="status"></span>
       </div>
     </div>
@@ -25,14 +26,11 @@
       <h2 id="usage-title">利用枠</h2>
       <div id="rate-limits" class="usage-grid"></div>
     </section>
-    <nav id="views" aria-label="セッションの表示">
-      <div class="status-filter-controls">
-        <div id="status-filters" class="view-filters" role="toolbar" aria-label="状態フィルター" aria-describedby="focus-status-shortcut">
-          <button type="button" data-view="all" aria-current="page"><span>すべて</span><span id="total-count" class="view-count"></span></button>
-        </div>
-        <kbd id="focus-status-shortcut" class="search-shortcut"><span aria-hidden="true">T</span><span class="visually-hidden">セミコロンを2回押してから T。左右キーで状態を切り替え</span></kbd>
-      </div>
-      <button type="button" data-view="cleanup">古いセッションの整理</button>
+    <nav aria-label="セッションの表示">
+      <fieldset id="status-filters" class="status-filters">
+        <legend class="visually-hidden">状態フィルター</legend>
+        <label class="all-statuses"><input type="checkbox" id="all-statuses" form="search-filters" checked><span>すべて</span></label>
+      </fieldset>
     </nav>
     <section id="errors" class="error-panel" aria-labelledby="errors-title" hidden>
       <h2 id="errors-title">エラー</h2>
@@ -65,8 +63,9 @@
           <button type="button" id="batch" data-action="delete" class="danger" disabled>選択した履歴を削除</button>
         </div>
       </form>
+      <p id="result-count" class="result-count" role="status"></p>
       <div class="table-scroll">
-        <table>
+        <table aria-describedby="result-count">
           <thead><tr>
             <th id="select-column" scope="col" hidden><input type="checkbox" id="select-all" aria-label="絞り込みに一致する候補をすべて選択" title="絞り込みに一致する候補をすべて選択"></th>
             <th scope="col">セッション</th>

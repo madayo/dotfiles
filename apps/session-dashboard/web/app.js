@@ -15,7 +15,7 @@ const statusInfo = {
   awaiting_choice: ["☷", "選択待ち", "cli", "CUI で選択または回答してください。"],
   unread: ["!", "未読", "review", "新しい返信を確認してください。読んだら「既読にする」を押せます。"],
   read: ["✓", "既読", "continue", "最新の返信は確認済みです。続きがあるセッションとして様子を見ます。新しい返信が届くと未読になります。"],
-  archived: ["▣", "アーカイブ", "archive", "通常の一覧から外して保管しています。履歴を見返したり、やり取りを再開したりするときは、アーカイブ一覧から開けます。"],
+  archived: ["▣", "アーカイブ", "archive", "見返したり、やり取りを再開したりできるように保管しています。状態フィルターの「アーカイブ」で表示を切り替えられます。"],
   history_only: ["▤", "履歴のみ", "history", "ローカル履歴から確認できるセッションです。対応状況は不明です。"],
   history_pending: ["▤", "履歴未保存", "history", "CLI でセッションが開かれました。会話履歴が保存されると履歴の操作が使えます。"],
 };
@@ -52,7 +52,7 @@ const usageDateFormat = new Intl.DateTimeFormat("ja-JP", {month: "numeric", day:
 const usagePercentFormat = new Intl.NumberFormat("ja-JP", {maximumFractionDigits: 1, roundingMode: "trunc"});
 const keyFor = (row) => JSON.stringify([row.provider, row.id]);
 let snapshot = [];
-let view = "all";
+let cleaningUp = false;
 let selected = new Set();
 let pendingDialog;
 let firstSemicolonAt;
@@ -183,26 +183,25 @@ function showToast(text) {
   setTimeout(() => toast.remove(), 3500);
 }
 
-function inCategory(row, category) {
-  if (category === "archive") return row.archived;
-  const [, , rowCategory] = statusInfo[row.status];
-  return !row.archived && rowCategory === category;
+function categoryFor(row) {
+  return row.archived ? "archive" : statusInfo[row.status][2];
 }
 
 function visible(rows) {
   const query = $("search").value.trim().toLocaleLowerCase();
   const providerFilters = $("provider-filters").querySelectorAll("input:checked");
   const enabledProviders = new Set([...providerFilters].map((input) => input.value));
+  const enabledStatuses = new Set(statusOptions.filter((input) => input.checked).map((input) => input.value));
   const now = Date.now();
   const days = Number($("days").value);
   return rows.filter((row) => {
     if (!enabledProviders.has(row.provider)) return false;
     if (query && ![row.title, row.project, row.branch, row.id].some(
       (value) => value && value.toLocaleLowerCase().includes(query))) return false;
-    if (view === "cleanup") return $("days").validity.valid && days > 0 &&
+    if (cleaningUp) return $("days").validity.valid && days > 0 &&
       row.historyAvailable && !row.active && row.updated > 0 &&
       row.updated < now - days * day && (!row.archivedUntil || row.archivedUntil <= now);
-    return view === "all" ? !row.archived : inCategory(row, view);
+    return enabledStatuses.has(categoryFor(row));
   });
 }
 
@@ -346,17 +345,26 @@ async function updateMessagePreview(container, row) {
   if (container.isConnected && messagePreviews.get(key) === entry) renderMessagePreview(container, row, result);
 }
 
-function openDetails(title, {rowKey, trigger} = {}) {
+function openDetails(title, {rowKey, trigger, dismissOnBackdrop = false} = {}) {
   cancelSearchShortcut();
   detailsRow = rowKey;
   detailsTrigger = trigger;
   $("details-title").textContent = title;
   $("details-content").replaceChildren();
-  $("details-dialog").showModal();
+  const dialog = $("details-dialog");
+  dialog.toggleAttribute("data-dismiss-on-backdrop", dismissOnBackdrop);
+  dialog.showModal();
+}
+
+function isDetailsBackdrop(event) {
+  const dialog = event.currentTarget;
+  if (event.target !== dialog || !dialog.hasAttribute("data-dismiss-on-backdrop")) return false;
+  const {left, right, top, bottom} = dialog.getBoundingClientRect();
+  return event.clientX < left || event.clientX >= right || event.clientY < top || event.clientY >= bottom;
 }
 
 function openStatusHelp(event) {
-  openDetails("状態の説明", {trigger: event.currentTarget});
+  openDetails("状態の説明", {trigger: event.currentTarget, dismissOnBackdrop: true});
   const guide = node("div", undefined, "status-guide");
   for (const [category, {color, label}] of Object.entries(statusCategories)) {
     const section = node("section", undefined, "status-guide-section");
@@ -378,7 +386,7 @@ function openStatusHelp(event) {
 }
 
 function openUsageHelp(event) {
-  openDetails("使用率の色の説明", {trigger: event.currentTarget});
+  openDetails("使用率の色の説明", {trigger: event.currentTarget, dismissOnBackdrop: true});
   const guide = node("ul", undefined, "usage-guide");
   for (const [index, {id, min, color}] of usageLevels.entries()) {
     const next = usageLevels[index + 1];
@@ -455,7 +463,8 @@ function timestampLine(label, value) {
 function rowNode(row) {
   const tr = node("tr");
   tr.dataset.key = keyFor(row);
-  if (view === "cleanup") {
+  const showArchived = row.archived && !cleaningUp;
+  if (cleaningUp) {
     const checkCell = node("td", undefined, "select-cell");
     const check = node("input");
     check.type = "checkbox";
@@ -491,8 +500,8 @@ function rowNode(row) {
     previewRows.set(previews, row);
     session.append(previews);
   }
-  if (view === "cleanup") session.append(node("p", `最終更新から ${Math.floor((Date.now() - row.updated) / day)} 日経過`, "project"));
-  if (view === "archive" && row.archivedUntil) {
+  if (cleaningUp) session.append(node("p", `最終更新から ${Math.floor((Date.now() - row.updated) / day)} 日経過`, "project"));
+  if (showArchived && row.archivedUntil) {
     const deadline = node("p", "保護期限 " + dateFormat.format(row.archivedUntil), "project");
     const remainingDays = Math.ceil((row.archivedUntil - Date.now()) / day);
     deadline.append(" ", node("span", remainingDays > 0 ? `あと${remainingDays}日` : "期限切れ", "archive-remaining"));
@@ -519,15 +528,15 @@ function rowNode(row) {
       if (control.disabled) control.title = "返信が履歴に保存されるのを待っています";
       updateActions.append(control);
     }
-    if (view !== "cleanup") {
+    if (!cleaningUp) {
       updateActions.append(actionButton("rename", () => openDialog("rename", [row])));
     }
-    if (row.archived && view !== "cleanup") {
+    if (showArchived) {
       organizeActions.append(actionButton("restore", () => act("restore", [row])));
     } else if (!["processing", "permission", "awaiting_choice"].includes(row.status)) {
       organizeActions.append(actionButton("archive", () => openDialog("archive", [row])));
     }
-    if (!row.active && (view === "archive" || !(row.archivedUntil > Date.now()))) {
+    if (!row.active && (showArchived || !(row.archivedUntil > Date.now()))) {
       organizeActions.append(actionButton("delete", () => openDialog("delete", [row])));
     }
     group.append(updateActions, organizeActions);
@@ -597,11 +606,12 @@ function renderRows(rows, columns) {
 function render() {
   previewObserver.disconnect();
   const rows = visible(snapshot);
-  const cleanup = view === "cleanup";
-  $("age-filter").hidden = $("cleanup-actions").hidden = $("select-column").hidden = !cleanup;
-  $("total-count").textContent = snapshot.filter((row) => !row.archived).length;
+  $("age-filter").hidden = $("cleanup-actions").hidden = $("select-column").hidden = !cleaningUp;
+  const resultCount = $("result-count");
+  const countLabel = `表示件数 ${rows.length.toLocaleString("ja-JP")} 件`;
+  if (resultCount.textContent !== countLabel) resultCount.textContent = countLabel;
   for (const [category, count] of categoryCounts) {
-    count.textContent = snapshot.filter((row) => inCategory(row, category)).length;
+    count.textContent = snapshot.filter((row) => categoryFor(row) === category).length;
   }
   const list = $("sessions");
   const focused = document.activeElement;
@@ -611,7 +621,7 @@ function render() {
   const focusPreview = focused?.matches(".message-preview");
   const actionSelector = "button:not(.message-preview),input";
   const focusIndex = focusRow ? [...focusRow.querySelectorAll(actionSelector)].indexOf(focused) : -1;
-  const next = renderRows(rows, cleanup ? 4 : 3);
+  const next = renderRows(rows, cleaningUp ? 4 : 3);
   list.replaceChildren(...next);
   for (const container of list.querySelectorAll(".message-previews")) {
     const row = previewRows.get(container);
@@ -627,7 +637,7 @@ function render() {
     control?.focus({preventScroll: true});
   }
   $("empty").hidden = rows.length > 0;
-  $("empty").textContent = cleanup ? "削除候補はありません。" : "表示するセッションはありません。";
+  $("empty").textContent = cleaningUp ? "削除候補はありません。" : "表示するセッションはありません。";
   updateSelection(rows);
 }
 
@@ -711,9 +721,9 @@ function openDialog(action, rows) {
   cancelSearchShortcut();
   const deleting = action === "delete";
   const archiving = action === "archive";
-  const confirmedArchiveUntil = deleting && view === "archive" ?
+  const confirmedArchiveUntil = deleting && !cleaningUp && rows[0].archived ?
     rows[0].archivedUntil ?? undefined : undefined;
-  pendingDialog = {action, rows, fromCleanup: archiving && view === "cleanup", confirmedArchiveUntil};
+  pendingDialog = {action, rows, fromCleanup: archiving && cleaningUp, confirmedArchiveUntil};
   const archiveBatch = archiving && rows.length > 1;
   $("dialog-title").textContent = deleting ? "履歴を完全に削除" : archiving ? "セッションをアーカイブ" : "セッション名を変更";
   $("dialog-message").textContent = deleting ?
@@ -761,38 +771,24 @@ async function act(action, rows, value, {fromCleanup = false, confirmedArchiveUn
 }
 
 const statusFilters = $("status-filters");
-for (const [category, {label}] of Object.entries(statusCategories)) {
-  const tab = node("button", undefined, `category-${category}`);
-  tab.type = "button";
-  tab.tabIndex = -1;
-  tab.dataset.view = category;
+const allStatuses = $("all-statuses");
+const statusOptions = Object.entries(statusCategories).map(([category, {label}]) => {
+  const option = node("label", undefined, `category-${category}`);
+  const input = node("input");
+  input.type = "checkbox";
+  input.value = category;
+  input.defaultChecked = true;
+  input.setAttribute("form", "search-filters");
   const count = node("span", undefined, "view-count");
-  tab.append(node("span", label), count);
-  statusFilters.append(tab);
+  option.append(input, node("span", label), count);
+  statusFilters.append(option);
   categoryCounts.set(category, count);
-}
+  return input;
+});
 
-function selectView(nextView) {
-  if (view !== nextView) openGroups.clear();
-  view = nextView;
-  for (const tab of $("views").querySelectorAll("button[data-view]")) {
-    const current = tab.dataset.view === view;
-    if (current) tab.setAttribute("aria-current", "page");
-    else tab.removeAttribute("aria-current");
-    if (tab.dataset.view !== "cleanup") {
-      tab.tabIndex = current || (view === "cleanup" && tab.dataset.view === "all") ? 0 : -1;
-    }
-  }
-  $("heading").textContent = statusCategories[view]?.label || {
-    all: "セッション", cleanup: "古いセッションの整理",
-  }[view];
-  selected.clear();
-  render();
-}
-
-function focusStatusFilter(tab = statusFilters.querySelector("button[aria-current=page]") ?? statusFilters.querySelector("button")) {
-  tab.focus({preventScroll: true});
-  tab.scrollIntoView({block: "nearest", inline: "nearest"});
+function updateAllStatuses() {
+  allStatuses.checked = statusOptions.every((input) => input.checked);
+  allStatuses.indeterminate = !allStatuses.checked && statusOptions.some((input) => input.checked);
 }
 
 function rememberGrouping(value) {
@@ -805,10 +801,12 @@ function rememberGrouping(value) {
 
 function resetFilters() {
   $("search-filters").reset();
+  updateAllStatuses();
+  statusFilters.scrollLeft = 0;
   openGroups.clear();
+  selected.clear();
   rememberGrouping($("grouping").value);
-  selectView(view === "cleanup" ? "cleanup" : "all");
-  if (view === "all") statusFilters.scrollLeft = 0;
+  render();
 }
 
 function cancelSearchShortcut() {
@@ -820,21 +818,34 @@ function cancelSearchShortcut() {
   $("search-shortcut-status").textContent = "";
 }
 
-$("views").addEventListener("click", (event) => {
-  const tab = event.target.closest("button[data-view]");
-  if (tab) selectView(tab.dataset.view);
+$("cleanup-view").addEventListener("click", (event) => {
+  cleaningUp = !cleaningUp;
+  const control = event.currentTarget;
+  control.textContent = cleaningUp ? "一覧に戻る" : "セッションの整理";
+  control.toggleAttribute("data-cleanup-active", cleaningUp);
+  statusFilters.disabled = cleaningUp;
+  $("heading").textContent = cleaningUp ? "セッションの整理" : "セッション一覧";
+  openGroups.clear();
+  selected.clear();
+  render();
+});
+statusFilters.addEventListener("change", (event) => {
+  if (event.target === allStatuses) {
+    for (const input of statusOptions) input.checked = allStatuses.checked;
+  }
+  updateAllStatuses();
+  openGroups.clear();
+  render();
 });
 statusFilters.addEventListener("keydown", (event) => {
-  const tab = event.target;
-  if (!(tab instanceof HTMLButtonElement) || event.defaultPrevented || event.isComposing ||
+  const input = event.target;
+  if (!(input instanceof HTMLInputElement) || event.defaultPrevented || event.isComposing ||
       event.ctrlKey || event.altKey || event.shiftKey || event.metaKey) return;
   if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
   event.preventDefault();
-  const tabs = [...statusFilters.querySelectorAll("button[data-view]")];
+  const options = [allStatuses, ...statusOptions];
   const step = event.key === "ArrowLeft" ? -1 : 1;
-  const next = tabs[(tabs.indexOf(tab) + step + tabs.length) % tabs.length];
-  selectView(next.dataset.view);
-  focusStatusFilter(next);
+  options[(options.indexOf(input) + step + options.length) % options.length].focus();
 });
 for (const [provider, [name]] of Object.entries(providers)) {
   const option = node("label");
@@ -883,13 +894,9 @@ document.addEventListener("keydown", (event) => {
   if (searchShortcutTimeout !== undefined) {
     cancelSearchShortcut();
     const key = event.key.toLowerCase();
-    if (key === "f" || key === "r" || key === "t") event.preventDefault();
+    if (key === "f" || key === "r") event.preventDefault();
     if (key === "f") $("search").focus();
-    if (key === "r") {
-      resetFilters();
-      if (view === "all" && statusFilters.contains(target)) focusStatusFilter();
-    }
-    if (key === "t") focusStatusFilter();
+    if (key === "r") resetFilters();
     return;
   }
   if (event.key !== ";") {
@@ -904,7 +911,7 @@ document.addEventListener("keydown", (event) => {
   }
   firstSemicolonAt = undefined;
   document.body.setAttribute("data-shortcut-pending", "");
-  $("search-shortcut-status").textContent = "ショートカット入力待ち（F / R / T）";
+  $("search-shortcut-status").textContent = "ショートカット入力待ち（F / R）";
   searchShortcutTimeout = setTimeout(cancelSearchShortcut, shortcutWaitMs);
 });
 document.addEventListener("compositionstart", cancelSearchShortcut);
@@ -932,7 +939,17 @@ $("refresh").addEventListener("click", () => {
 });
 $("status-help").addEventListener("click", openStatusHelp);
 $("usage-help").addEventListener("click", openUsageHelp);
-$("details-dialog").addEventListener("close", () => {
+const detailsDialog = $("details-dialog");
+let pressedDetailsBackdrop = false;
+detailsDialog.addEventListener("pointerdown", (event) => {
+  pressedDetailsBackdrop = event.isPrimary && event.button === 0 && isDetailsBackdrop(event);
+});
+detailsDialog.addEventListener("click", (event) => {
+  if (pressedDetailsBackdrop && isDetailsBackdrop(event)) detailsDialog.close();
+  pressedDetailsBackdrop = false;
+});
+detailsDialog.addEventListener("close", () => {
+  pressedDetailsBackdrop = false;
   detailsRequest?.abort();
   detailsRequest = undefined;
   if (detailsRow) {
