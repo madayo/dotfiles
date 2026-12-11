@@ -345,26 +345,24 @@ async function updateMessagePreview(container, row) {
   if (container.isConnected && messagePreviews.get(key) === entry) renderMessagePreview(container, row, result);
 }
 
-function openDetails(title, {rowKey, trigger, dismissOnBackdrop = false} = {}) {
+function openDetails(title, {rowKey, trigger} = {}) {
   cancelSearchShortcut();
   detailsRow = rowKey;
   detailsTrigger = trigger;
   $("details-title").textContent = title;
   $("details-content").replaceChildren();
-  const dialog = $("details-dialog");
-  dialog.toggleAttribute("data-dismiss-on-backdrop", dismissOnBackdrop);
-  dialog.showModal();
+  $("details-dialog").showModal();
 }
 
-function isDetailsBackdrop(event) {
+function isDialogBackdrop(event) {
   const dialog = event.currentTarget;
-  if (event.target !== dialog || !dialog.hasAttribute("data-dismiss-on-backdrop")) return false;
+  if (event.target !== dialog) return false;
   const {left, right, top, bottom} = dialog.getBoundingClientRect();
   return event.clientX < left || event.clientX >= right || event.clientY < top || event.clientY >= bottom;
 }
 
 function openStatusHelp(event) {
-  openDetails("状態の説明", {trigger: event.currentTarget, dismissOnBackdrop: true});
+  openDetails("状態の説明", {trigger: event.currentTarget});
   const guide = node("div", undefined, "status-guide");
   for (const [category, {color, label}] of Object.entries(statusCategories)) {
     const section = node("section", undefined, "status-guide-section");
@@ -386,7 +384,7 @@ function openStatusHelp(event) {
 }
 
 function openUsageHelp(event) {
-  openDetails("使用率の色の説明", {trigger: event.currentTarget, dismissOnBackdrop: true});
+  openDetails("使用率の色の説明", {trigger: event.currentTarget});
   const guide = node("ul", undefined, "usage-guide");
   for (const [index, {id, min, color}] of usageLevels.entries()) {
     const next = usageLevels[index + 1];
@@ -939,17 +937,20 @@ $("refresh").addEventListener("click", () => {
 });
 $("status-help").addEventListener("click", openStatusHelp);
 $("usage-help").addEventListener("click", openUsageHelp);
-const detailsDialog = $("details-dialog");
-let pressedDetailsBackdrop = false;
-detailsDialog.addEventListener("pointerdown", (event) => {
-  pressedDetailsBackdrop = event.isPrimary && event.button === 0 && isDetailsBackdrop(event);
-});
-detailsDialog.addEventListener("click", (event) => {
-  if (pressedDetailsBackdrop && isDetailsBackdrop(event)) detailsDialog.close();
-  pressedDetailsBackdrop = false;
-});
-detailsDialog.addEventListener("close", () => {
-  pressedDetailsBackdrop = false;
+for (const dialog of document.querySelectorAll("dialog")) {
+  let pressedBackdrop = false;
+  dialog.addEventListener("pointerdown", (event) => {
+    pressedBackdrop = event.isPrimary && event.button === 0 && isDialogBackdrop(event);
+  });
+  dialog.addEventListener("click", (event) => {
+    if (pressedBackdrop && isDialogBackdrop(event)) dialog.close();
+    pressedBackdrop = false;
+  });
+  dialog.addEventListener("close", () => {
+    pressedBackdrop = false;
+  });
+}
+$("details-dialog").addEventListener("close", () => {
   detailsRequest?.abort();
   detailsRequest = undefined;
   if (detailsRow) {
