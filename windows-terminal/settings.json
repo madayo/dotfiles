@@ -1,7 +1,7 @@
 {
     "$help": "https://aka.ms/terminal-documentation",
     "$schema": "https://aka.ms/terminal-profiles-schema",
-    "actions": 
+    "actions":
     [
         {
             "command": "openTabRenamer",
@@ -14,7 +14,7 @@
     "defaultProfile": "{f78da5a6-b9de-4f5b-92b1-01f7b5fe92a5}",
     "initialCols": 120,
     "initialRows": 30,
-    "keybindings": 
+    "keybindings":
     [
         {
             "id": "Terminal.TogglePaneZoom",
@@ -43,19 +43,27 @@
         {
             "id": "User.openTabRenamer",
             "keys": "ctrl+shift+r"
+        },
+        {
+            "id": "Terminal.MoveFocusParent",
+            "keys": "ctrl+shift+up"
+        },
+        {
+            "id": "Terminal.MoveFocusChild",
+            "keys": "ctrl+shift+down"
         }
     ],
-    "newTabMenu": 
+    "newTabMenu":
     [
         {
             "type": "remainingProfiles"
         }
     ],
-    "profiles": 
+    "profiles":
     {
-        "defaults": 
+        "defaults":
         {
-            "bellStyle": 
+            "bellStyle":
             [
                 "audible",
                 "taskbar"
@@ -63,19 +71,19 @@
             "closeOnExit": "graceful",
             "colorScheme": "miku",
             "cursorShape": "bar",
-            "font": 
+            "font":
             {
                 "face": "PlemolJP Console NF",
                 "size": 16
             },
             "opacity": 90,
             "padding": "8",
-            "unfocusedAppearance": 
+            "unfocusedAppearance":
             {
                 "opacity": 80
             }
         },
-        "list": 
+        "list":
         [
             {
                 "backgroundImage": "C:\\Users\\madayo\\Pictures\\bg1.jpg",
@@ -89,7 +97,7 @@
                 "pathTranslationStyle": "wsl",
                 "startingDirectory": "~",
                 "suppressApplicationTitle": true,
-                "unfocusedAppearance": 
+                "unfocusedAppearance":
                 {
                     "backgroundImageOpacity": 0.05
                 }
@@ -124,7 +132,7 @@
                 "closeOnExit": "automatic",
                 "commandline": "C:\\Program Files\\PowerShell\\7\\pwsh.exe",
                 "cursorShape": "bar",
-                "font": 
+                "font":
                 {
                     "face": "Cascadia Mono",
                     "size": 18
@@ -157,7 +165,7 @@
             }
         ]
     },
-    "schemes": 
+    "schemes":
     [
         {
             "background": "#282C34",
@@ -207,23 +215,23 @@
         }
     ],
     "theme": "custom",
-    "themes": 
+    "themes":
     [
         {
             "name": "custom",
-            "tab": 
+            "tab":
             {
                 "background": "#4682B4FF",
                 "iconStyle": "default",
                 "showCloseButton": "always",
                 "unfocusedBackground": null
             },
-            "tabRow": 
+            "tabRow":
             {
                 "background": "#1E1E1EFF",
                 "unfocusedBackground": null
             },
-            "window": 
+            "window":
             {
                 "applicationTheme": "dark",
                 "experimental.rainbowFrame": false,
