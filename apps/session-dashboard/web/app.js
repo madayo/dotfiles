@@ -35,6 +35,15 @@ const actionInfo = {
   archive: ["アーカイブ", "M4 4h16v4H4zM6 8v12h12V8M10 12h4"],
   restore: ["復元", "M4 11a8 8 0 1 1 2.3 6M4 5v6h6"],
   delete: ["削除", "M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v5m4-5v5"],
+  locked: ["削除ロック中", "M5 10h14v11H5zM8 10V7a4 4 0 0 1 8 0v3M12 14v3"],
+};
+const actionDescriptions = {
+  read: "最新の返信を確認済みにします。",
+  rename: "セッション名を変更します。",
+  archive: "指定した期間、セッションを整理候補から外します。",
+  restore: "アーカイブから通常の一覧に戻します。",
+  delete: "セッションと関連するサブエージェントの履歴を完全に削除します。",
+  locked: "Codex がこのセッションまたは関連するサブエージェントを使用中のため削除できません。ロックが解除されると自動で表示が更新されます。",
 };
 const projectIcons = {
   folder: "M3 7a2 2 0 0 1 2-2h4l3 3h7a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z",
@@ -383,6 +392,21 @@ function openStatusHelp(event) {
   $("details-content").append(guide);
 }
 
+function openIconHelp(event) {
+  openDetails("アイコンの説明", {trigger: event.currentTarget});
+  const guide = node("div", undefined, "status-guide icon-guide");
+  const list = node("dl");
+  for (const [action, [label, shape]] of Object.entries(actionInfo)) {
+    const term = node("dt");
+    const icon = node("span", undefined, action === "locked" ? "icon-action delete-lock" : "icon-action");
+    icon.append(lineIcon(shape));
+    term.append(icon, label);
+    list.append(term, node("dd", actionDescriptions[action]));
+  }
+  guide.append(list);
+  $("details-content").append(guide);
+}
+
 function openUsageHelp(event) {
   openDetails("使用率の色の説明", {trigger: event.currentTarget});
   const guide = node("ul", undefined, "usage-guide");
@@ -534,7 +558,14 @@ function rowNode(row) {
     } else if (!["processing", "permission", "awaiting_choice"].includes(row.status)) {
       organizeActions.append(actionButton("archive", () => openDialog("archive", [row])));
     }
-    if (!row.active && (showArchived || !(row.archivedUntil > Date.now()))) {
+    if (row.deleteLocked) {
+      const lock = actionButton("locked", openIconHelp);
+      lock.classList.add("delete-lock");
+      lock.title = actionDescriptions.locked;
+      lock.setAttribute("aria-label", "削除ロック中。アイコンの説明を開く");
+      lock.setAttribute("aria-haspopup", "dialog");
+      organizeActions.append(lock);
+    } else if (!row.active && (showArchived || !(row.archivedUntil > Date.now()))) {
       organizeActions.append(actionButton("delete", () => openDialog("delete", [row])));
     }
     group.append(updateActions, organizeActions);
@@ -543,12 +574,17 @@ function rowNode(row) {
   return tr;
 }
 
+function selectedForAction(rows, action) {
+  return rows.filter((row) => selected.has(keyFor(row)) && (action !== "delete" || !row.deleteLocked));
+}
+
 function updateSelection(rows) {
   const count = rows.filter((row) => selected.has(keyFor(row))).length;
   for (const button of $("cleanup-actions").querySelectorAll("button")) {
     const [label] = actionInfo[button.dataset.action];
-    button.disabled = !count;
-    button.textContent = count ? `${count} 件の履歴を${label}` : `選択した履歴を${label}`;
+    const eligible = selectedForAction(rows, button.dataset.action).length;
+    button.disabled = !eligible;
+    button.textContent = eligible ? `${eligible} 件の履歴を${label}` : `選択した履歴を${label}`;
   }
   $("select-all").checked = rows.length > 0 && count === rows.length;
   $("select-all").indeterminate = count > 0 && count < rows.length;
@@ -924,7 +960,7 @@ $("cleanup-actions").addEventListener("click", (event) => {
   if (!button) return;
   const action = button.dataset.action;
   const [label] = actionInfo[action];
-  const rows = visible(snapshot).filter((row) => selected.has(keyFor(row)));
+  const rows = selectedForAction(visible(snapshot), action);
   if (rows.length > batchLimit) {
     return showError(`履歴の${label}`, `一度に${label}できるのは ${batchLimit} 件です。`, true);
   }
@@ -936,6 +972,7 @@ $("refresh").addEventListener("click", () => {
   refreshRateLimits(true);
 });
 $("status-help").addEventListener("click", openStatusHelp);
+$("icon-help").addEventListener("click", openIconHelp);
 $("usage-help").addEventListener("click", openUsageHelp);
 for (const dialog of document.querySelectorAll("dialog")) {
   let pressedBackdrop = false;

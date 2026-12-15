@@ -10,16 +10,19 @@
 <body>
   <header class="topbar">
     <a href="../" class="brand"><span class="brand-icon" aria-hidden="true">▤</span> ローカルアプリ</a>
-    <button type="button" id="refresh">今すぐ更新</button>
+    <div class="refresh-controls">
+      <span id="sync" class="sync" role="status"></span>
+      <button type="button" id="refresh">今すぐ更新</button>
+    </div>
   </header>
   <main>
     <div class="heading">
       <h1 id="heading">セッション一覧</h1>
       <div class="heading-actions">
         <button type="button" id="status-help" aria-label="状態の説明" aria-haspopup="dialog">状態 <span class="info-mark" aria-hidden="true">ⓘ</span></button>
+        <button type="button" id="icon-help" aria-label="アイコンの説明" aria-haspopup="dialog">アイコン <span class="info-mark" aria-hidden="true">ⓘ</span></button>
         <button type="button" id="usage-help" aria-label="使用率の色の説明" aria-haspopup="dialog">使用率の色 <span class="info-mark" aria-hidden="true">ⓘ</span></button>
         <button type="button" id="cleanup-view">セッションの整理</button>
-        <span id="sync" class="sync" role="status"></span>
       </div>
     </div>
     <section class="usage" aria-labelledby="usage-title">
