@@ -95,7 +95,8 @@ def latest_reply(provider, session_id):
                     return f"turn:{turn['id']}", (turn.get("completedAt") or 0) * 1000
         return None, None
     from claude_agent_sdk import get_session_messages
-    for item in reversed(get_session_messages(session_id)):
+    messages = get_session_messages(session_id)
+    for item in reversed(messages):
         if item.type != "assistant" or item.parent_tool_use_id:
             continue
         content = item.message.get("content", [])
@@ -105,6 +106,56 @@ def latest_reply(provider, session_id):
             texts = [block["text"] for block in content if block.get("type") == "text" and block.get("text")]
             if texts:
                 return f"message:{item.uuid}", claude_message_time(session_id, item.uuid)
+    if messages:
+        return claude_compacted_reply(session_id, messages[-1].uuid)
+    return None, None
+
+
+def claude_compacted_reply(session_id, leaf_id):
+    """Follow the SDK's conversation across compact boundaries without mixing branches."""
+    UUID(session_id)
+    for transcript in claude_transcripts(session_id):
+        parents = {}
+        boundaries = set()
+        replies = {}
+        with transcript.open("rb") as lines:
+            for line in lines:
+                try:
+                    entry = json.loads(line)
+                except ValueError:
+                    # A partial line is harmless unless it breaks the parent chain.
+                    continue
+                if not isinstance(entry, dict) or entry.get("sessionId") != session_id:
+                    continue
+                uid = entry.get("uuid")
+                if not isinstance(uid, str) or not uid or entry.get("isSidechain"):
+                    continue
+                if entry.get("type") == "system" and entry.get("subtype") == "compact_boundary":
+                    boundaries.add(uid)
+                    parents[uid] = entry.get("logicalParentUuid")
+                else:
+                    parents[uid] = entry.get("parentUuid")
+                if (entry.get("type") != "assistant" or entry.get("parent_tool_use_id")
+                        or entry.get("isMeta") or entry.get("teamName")):
+                    continue
+                message = entry.get("message")
+                if isinstance(message, dict) and message_text(message.get("content")):
+                    replies[uid] = entry.get("timestamp")
+
+        if leaf_id not in parents:
+            continue
+        uid = leaf_id
+        compacted = False
+        while isinstance(uid, str) and uid in parents:
+            if compacted and uid in replies:
+                timestamp = replies[uid]
+                milliseconds = None
+                if isinstance(timestamp, str):
+                    milliseconds = int(datetime.fromisoformat(timestamp).timestamp() * 1000)
+                return f"message:{uid}", milliseconds
+            compacted = compacted or uid in boundaries
+            uid = parents.pop(uid)  # Stop on broken links or cycles.
+        break
     return None, None
 
 
