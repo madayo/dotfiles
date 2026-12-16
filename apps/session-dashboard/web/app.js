@@ -24,7 +24,7 @@ const providers = {
   codex: ["Codex", "codex.png"],
 };
 const usageLevels = [
-  {id: "low", min: 0, color: "淡い緑"},
+  {id: "low", min: 0, color: "淡い緑", note: "残りの数値は緑"},
   {id: "green", min: 20, color: "緑"},
   {id: "medium", min: 50, color: "琥珀色"},
   {id: "high", min: 80, color: "赤"},
@@ -243,6 +243,11 @@ function remainingTime(milliseconds) {
   return `あと${daysText}${hoursText}`;
 }
 
+function remainingPercent(used) {
+  // 0.1% 単位の整数で計算し、残りを実際より多く見せない。
+  return Math.max(0, 1000 - Math.ceil(used * 10)) / 10;
+}
+
 function renderUsageWindow(provider, duration, window) {
   const row = node("div", undefined, "usage-window");
   const header = node("div", undefined, "usage-window-heading");
@@ -252,16 +257,21 @@ function renderUsageWindow(provider, duration, window) {
   const remaining = reset * 1000 - Date.now();
   const expired = hasReset && remaining <= 0;
   const available = Number.isFinite(used) && used >= 0 && !expired;
-  let value = "使用率未取得";
-  if (expired) value = "更新待ち";
-  else if (available) value = `使用 ${usagePercentFormat.format(used)}%`;
-  header.append(node("strong", duration), node("span", value));
+  const value = node("span", "残り未取得");
+  if (expired) value.textContent = "更新待ち";
+  const level = available ? usageLevels.findLast(({min}) => used >= min).id : undefined;
+  if (available) {
+    const number = node("span", usagePercentFormat.format(remainingPercent(used)), "usage-remaining usage-level");
+    number.dataset.level = level;
+    value.replaceChildren("残り ", number, "%");
+  }
+  header.append(node("strong", duration), value);
   row.append(header);
   if (available) {
     const bar = node("progress", undefined, "usage-bar usage-level");
     bar.max = 100;
     bar.value = Math.min(100, used);
-    bar.dataset.level = usageLevels.findLast(({min}) => used >= min).id;
+    bar.dataset.level = level;
     bar.setAttribute("aria-label", `${providers[provider][0]} ${duration} の使用率`);
     row.append(bar);
   }
@@ -410,7 +420,7 @@ function openIconHelp(event) {
 function openUsageHelp(event) {
   openDetails("使用率の色の説明", {trigger: event.currentTarget});
   const guide = node("ul", undefined, "usage-guide");
-  for (const [index, {id, min, color}] of usageLevels.entries()) {
+  for (const [index, {id, min, color, note}] of usageLevels.entries()) {
     const next = usageLevels[index + 1];
     const lower = min ? `${min}%以上` : "";
     const upper = next ? `${next.min}%未満` : "";
@@ -418,7 +428,7 @@ function openUsageHelp(event) {
     marker.dataset.level = id;
     marker.setAttribute("aria-hidden", "true");
     const item = node("li");
-    item.append(marker, node("span", `${lower}${upper} · ${color}`));
+    item.append(marker, node("span", `${lower}${upper} · ${color}${note ? `（${note}）` : ""}`));
     guide.append(item);
   }
   $("details-content").append(guide);
