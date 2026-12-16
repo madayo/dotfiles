@@ -403,7 +403,13 @@ function openStatusHelp(event) {
 }
 
 function openIconHelp(event) {
-  openDetails("アイコンの説明", {trigger: event.currentTarget});
+  const button = event.currentTarget;
+  const lockRowKey = button.closest("tbody tr")?.dataset.key;
+  // 一覧は定期的に作り直されるため、行の削除ロックから開いたときは閉じる時点のボタンを探し直す。
+  const trigger = lockRowKey
+    ? () => [...$("sessions").rows].find((row) => row.dataset.key === lockRowKey)?.querySelector(".delete-lock") ?? $("icon-help")
+    : button;
+  openDetails("アイコンの説明", {trigger});
   const guide = node("div", undefined, "status-guide icon-guide");
   const list = node("dl");
   for (const [action, [label, shape]] of Object.entries(actionInfo)) {
@@ -1003,7 +1009,7 @@ $("details-dialog").addEventListener("close", () => {
   if (detailsRow) {
     const row = [...$("sessions").rows].find((row) => row.dataset.key === detailsRow);
     row?.querySelector(".message-preview")?.focus({preventScroll: true});
-  } else detailsTrigger?.focus({preventScroll: true});
+  } else (typeof detailsTrigger === "function" ? detailsTrigger() : detailsTrigger)?.focus({preventScroll: true});
   detailsRow = undefined;
   detailsTrigger = undefined;
 });
