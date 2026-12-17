@@ -26,7 +26,7 @@
       </div>
     </div>
     <section class="usage" aria-labelledby="usage-title">
-      <h2 id="usage-title">利用枠</h2>
+      <h2 id="usage-title" class="visually-hidden">利用枠</h2>
       <div id="rate-limits" class="usage-grid"></div>
     </section>
     <nav aria-label="セッションの表示">
@@ -65,8 +65,8 @@
           <button type="button" id="batch-archive" data-action="archive" disabled>選択した履歴をアーカイブ</button>
           <button type="button" id="batch" data-action="delete" class="danger" disabled>選択した履歴を削除</button>
         </div>
+        <p id="result-count" class="result-count" role="status"></p>
       </form>
-      <p id="result-count" class="result-count" role="status"></p>
       <div class="table-scroll">
         <table aria-describedby="result-count">
           <thead><tr>
@@ -99,6 +99,7 @@
     <form method="dialog" class="dialog-actions"><button autofocus>閉じる</button></form>
   </dialog>
   <p id="search-shortcut-status" class="search-shortcut-status" role="status"></p>
+  <button type="button" id="scroll-top" class="icon-action scroll-top" title="ページの先頭へ戻る" aria-label="ページの先頭へ戻る" hidden></button>
   <div id="toasts" class="toast-stack" aria-live="polite" aria-relevant="additions"></div>
 </body>
 </html>
