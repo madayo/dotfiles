@@ -238,7 +238,8 @@ tr:hover td{background:#f9faff}
 .category-history{--category-color:#525252;--category-background:#f5f5f5}
 /* 左側が折り返しても、操作は1段目の高さにそろえる。 */
 .row-actions{display:flex;gap:.45rem;align-self:start}
-.action-slot{flex:none;width:2rem}
+/* 押せない操作は薄くするだけでなく、グレーの塗りつぶしと白いアイコンにして押せないことをはっきり示す。 */
+.row-actions button:disabled{opacity:1;background:#98a2b3;border-color:#98a2b3;color:#fff;cursor:not-allowed}
 .icon-action{
   display:grid;
   place-items:center;

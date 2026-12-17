@@ -555,35 +555,33 @@ function rowNode(row) {
     deadline.append(" ", node("span", remainingDays > 0 ? `あと${remainingDays}日` : "期限切れ", "archive-remaining"));
     session.append(deadline);
   }
-  if (row.historyAvailable) {
-    // 種類ごとに置く位置を固定し、ない操作は空き枠にして行間で位置をそろえる。
-    const slots = [undefined, undefined, undefined, undefined];
-    if (row.status === "unread") {
-      const control = actionButton("read", () => act("read", [row]));
-      control.disabled = !row.replyId || row.replyId.startsWith("event:");
-      if (control.disabled) control.title = "返信が履歴に保存されるのを待っています";
-      slots[0] = control;
-    }
-    if (!cleaningUp) {
-      slots[1] = actionButton("rename", () => openDialog("rename", [row]));
-    }
-    if (showArchived) {
-      slots[2] = actionButton("restore", () => act("restore", [row]));
-    } else if (!["processing", "permission", "awaiting_choice"].includes(row.status)) {
-      slots[2] = actionButton("archive", () => openDialog("archive", [row]));
-    }
-    if (row.deleteLocked) {
-      const lock = actionButton("locked", openIconHelp);
-      lock.classList.add("delete-lock");
-      lock.title = actionDescriptions.locked;
-      lock.setAttribute("aria-label", "削除ロック中。アイコンの説明を開く");
-      lock.setAttribute("aria-haspopup", "dialog");
-      slots[3] = lock;
-    } else if (!row.active && (showArchived || !(row.archivedUntil > Date.now()))) {
-      slots[3] = actionButton("delete", () => openDialog("delete", [row]));
-    }
-    group.append(...slots.map((control) => control ?? node("span", undefined, "action-slot")));
+  // 4種類の操作を常に同じ位置に並べ、使えない操作は押せない状態で表示する。
+  const history = row.historyAvailable;
+  const read = actionButton("read", () => act("read", [row]));
+  if (!history || row.status !== "unread") {
+    read.disabled = true;
+  } else if (!row.replyId || row.replyId.startsWith("event:")) {
+    read.disabled = true;
+    read.title = "返信が履歴に保存されるのを待っています";
   }
+  const rename = actionButton("rename", () => openDialog("rename", [row]));
+  rename.disabled = !history || cleaningUp;
+  const organize = showArchived
+    ? actionButton("restore", () => act("restore", [row]))
+    : actionButton("archive", () => openDialog("archive", [row]));
+  organize.disabled = !history || (!showArchived && ["processing", "permission", "awaiting_choice"].includes(row.status));
+  let removal;
+  if (history && row.deleteLocked) {
+    removal = actionButton("locked", openIconHelp);
+    removal.classList.add("delete-lock");
+    removal.title = actionDescriptions.locked;
+    removal.setAttribute("aria-label", "削除ロック中。アイコンの説明を開く");
+    removal.setAttribute("aria-haspopup", "dialog");
+  } else {
+    removal = actionButton("delete", () => openDialog("delete", [row]));
+    removal.disabled = !history || row.active || (!showArchived && row.archivedUntil > Date.now());
+  }
+  group.append(read, rename, organize, removal);
   tr.append(session);
   return tr;
 }
@@ -681,7 +679,15 @@ function render() {
     next.find((row) => row.dataset.groupKey === focusGroup)?.querySelector(".group-toggle")?.focus({preventScroll: true});
   } else if (focusKey) {
     const replacement = next.find((row) => row.dataset.key === focusKey);
-    const control = focusPreview ? replacement?.querySelector(".message-preview") : replacement?.querySelectorAll(actionSelector)[focusIndex];
+    let control;
+    if (focusPreview) {
+      control = replacement?.querySelector(".message-preview");
+    } else if (replacement && focusIndex >= 0) {
+      // 押せなくなった操作にはフォーカスできないため、同じ行の次の、なければ前の押せる操作へ移す。
+      const controls = [...replacement.querySelectorAll(actionSelector)];
+      control = controls.slice(focusIndex).find((candidate) => !candidate.disabled) ??
+        controls.slice(0, focusIndex).reverse().find((candidate) => !candidate.disabled);
+    }
     control?.focus({preventScroll: true});
   }
   $("empty").hidden = rows.length > 0;
