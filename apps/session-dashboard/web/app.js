@@ -516,16 +516,26 @@ function rowNode(row) {
     checkCell.append(check);
     tr.append(checkCell);
   }
+  // セッションの情報は1つの欄に、状態と日時と操作・タイトル・パスとブランチ・本文の段に分けて積む。
   const session = node("td");
-  const heading = node("div", undefined, "session-heading");
+  const top = node("div", undefined, "row-top");
+  const info = node("div", undefined, "row-info");
+  info.append(labelBadge(row.provider, true), stateBadge(row.status));
+  if (row.created) {
+    const elapsed = Math.max(0, calendarDay(new Date()) - calendarDay(new Date(row.created)));
+    info.append(node("span", `${elapsed}日経過`, "session-elapsed"));
+  }
+  info.append(timestampLine("開始", row.created), timestampLine("最終更新", row.updated));
+  // 操作は独立した塊にし、1段目の右端に固定する。
+  const group = node("div", undefined, "row-actions");
+  top.append(info, group);
   const title = node("div", row.title, "title");
   if (row.conversationEmpty) {
     const badge = node("span", undefined, "conversation-empty");
     badge.append(lineIcon("M4 4h16v12H9l-5 4z", "project-icon"), node("span", "やり取りなし"));
     title.append(badge);
   }
-  heading.append(labelBadge(row.provider, true), title);
-  session.append(heading);
+  session.append(top, title);
   if (row.project || row.branch) {
     const project = node("p", undefined, "project project-meta");
     if (row.project) project.append(projectEntry(row.project, "フォルダ", "folder"));
@@ -545,34 +555,22 @@ function rowNode(row) {
     deadline.append(" ", node("span", remainingDays > 0 ? `あと${remainingDays}日` : "期限切れ", "archive-remaining"));
     session.append(deadline);
   }
-  const state = node("td", undefined, "state-cell");
-  const summary = node("div", undefined, "state-summary");
-  const age = node("span", undefined, "session-elapsed");
-  if (row.created) {
-    const elapsed = Math.max(0, calendarDay(new Date()) - calendarDay(new Date(row.created)));
-    age.textContent = `（${elapsed}日経過）`;
-  }
-  summary.append(stateBadge(row.status), age);
-  state.append(summary, timestampLine("開始", row.created), timestampLine("最終更新", row.updated));
-  const actions = node("td", undefined, "actions-cell");
-  const group = node("div", undefined, "row-actions");
-  actions.append(group);
   if (row.historyAvailable) {
-    const updateActions = node("div", undefined, "action-row");
-    const organizeActions = node("div", undefined, "action-row");
+    // 種類ごとに置く位置を固定し、ない操作は空き枠にして行間で位置をそろえる。
+    const slots = [undefined, undefined, undefined, undefined];
     if (row.status === "unread") {
       const control = actionButton("read", () => act("read", [row]));
       control.disabled = !row.replyId || row.replyId.startsWith("event:");
       if (control.disabled) control.title = "返信が履歴に保存されるのを待っています";
-      updateActions.append(control);
+      slots[0] = control;
     }
     if (!cleaningUp) {
-      updateActions.append(actionButton("rename", () => openDialog("rename", [row])));
+      slots[1] = actionButton("rename", () => openDialog("rename", [row]));
     }
     if (showArchived) {
-      organizeActions.append(actionButton("restore", () => act("restore", [row])));
+      slots[2] = actionButton("restore", () => act("restore", [row]));
     } else if (!["processing", "permission", "awaiting_choice"].includes(row.status)) {
-      organizeActions.append(actionButton("archive", () => openDialog("archive", [row])));
+      slots[2] = actionButton("archive", () => openDialog("archive", [row]));
     }
     if (row.deleteLocked) {
       const lock = actionButton("locked", openIconHelp);
@@ -580,13 +578,13 @@ function rowNode(row) {
       lock.title = actionDescriptions.locked;
       lock.setAttribute("aria-label", "削除ロック中。アイコンの説明を開く");
       lock.setAttribute("aria-haspopup", "dialog");
-      organizeActions.append(lock);
+      slots[3] = lock;
     } else if (!row.active && (showArchived || !(row.archivedUntil > Date.now()))) {
-      organizeActions.append(actionButton("delete", () => openDialog("delete", [row])));
+      slots[3] = actionButton("delete", () => openDialog("delete", [row]));
     }
-    group.append(updateActions, organizeActions);
+    group.append(...slots.map((control) => control ?? node("span", undefined, "action-slot")));
   }
-  tr.append(session, state, actions);
+  tr.append(session);
   return tr;
 }
 
@@ -656,7 +654,7 @@ function renderRows(rows, columns) {
 function render() {
   previewObserver.disconnect();
   const rows = visible(snapshot);
-  $("age-filter").hidden = $("cleanup-actions").hidden = $("select-column").hidden = !cleaningUp;
+  $("age-filter").hidden = $("cleanup-actions").hidden = !cleaningUp;
   const resultCount = $("result-count");
   const countLabel = `表示件数 ${rows.length.toLocaleString("ja-JP")} 件`;
   if (resultCount.textContent !== countLabel) resultCount.textContent = countLabel;
@@ -671,7 +669,7 @@ function render() {
   const focusPreview = focused?.matches(".message-preview");
   const actionSelector = "button:not(.message-preview),input";
   const focusIndex = focusRow ? [...focusRow.querySelectorAll(actionSelector)].indexOf(focused) : -1;
-  const next = renderRows(rows, cleaningUp ? 4 : 3);
+  const next = renderRows(rows, cleaningUp ? 2 : 1);
   list.replaceChildren(...next);
   for (const container of list.querySelectorAll(".message-previews")) {
     const row = previewRows.get(container);
