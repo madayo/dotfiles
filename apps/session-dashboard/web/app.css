@@ -152,24 +152,15 @@ body[data-shortcut-pending] .search-shortcut{background:var(--accent);box-shadow
 @media(max-width:680px){.grouping-filter{gap:.35rem;font-size:.8125rem}}
 #age-filter{font-size:.875rem;color:var(--muted)}
 #days{width:5rem}
-.cleanup-actions{display:flex;flex-wrap:wrap;gap:.45rem;justify-content:flex-end;margin-inline-start:auto}
+.cleanup-actions{display:flex;flex-wrap:wrap;align-items:center;gap:.45rem;justify-content:flex-end;margin-inline-start:auto}
+.select-all{display:inline-flex;align-items:center;gap:.35rem;margin-inline-end:.3rem;font-size:.875rem;font-weight:650;white-space:nowrap;cursor:pointer}
 .cleanup-actions:not([hidden])~.result-count{margin-inline-start:0}
 .result-count{margin:0;margin-inline-start:auto;white-space:nowrap;color:var(--muted);font-size:.875rem;font-variant-numeric:tabular-nums}
 .result-count:empty{display:none}
 .table-scroll{overflow-x:auto}
-table{
-  --title-min-width:12rem;
-  --state-width:15.5rem;
-  --actions-width:6.5rem;
-  --select-width:0rem;
-  table-layout:fixed;
-  width:100%;
-  min-width:calc(var(--title-min-width) + var(--state-width) + var(--actions-width) + var(--select-width));
-  border-collapse:collapse;
-  text-align:left;
-}
-table:has(#select-column:not([hidden])){--select-width:3rem}
-#select-column,.select-cell{width:var(--select-width);padding-inline:.35rem;text-align:center}
+/* 見出し行は置かない。各行はセッションの欄に段を積み、整理画面だけ選択の列を足す。 */
+table{width:100%;min-width:30rem;border-collapse:collapse;text-align:left}
+.select-cell{width:1%;padding-inline:.35rem;text-align:center}
 th{background:#f4f6fb;color:#44516a;font-size:.875rem;white-space:nowrap;font-weight:650}
 th,td{padding:.75rem .95rem;border-block-start:1px solid var(--line);vertical-align:middle}
 td{font-size:.875rem}
@@ -200,9 +191,7 @@ tr:hover td{background:#f9faff}
 .group-toggle[aria-expanded=true] .group-chevron{transform:rotate(135deg)}
 .group-label{flex:1;overflow-wrap:anywhere}
 .group-count{flex:none;color:var(--muted);font-variant-numeric:tabular-nums}
-.session-heading{display:flex;align-items:center;gap:.75rem}
-.session-heading .provider{flex:none}
-.title{font-size:.95rem;font-weight:650;overflow-wrap:anywhere}
+.title{margin-top:.3rem;font-size:.95rem;font-weight:650;overflow-wrap:anywhere}
 .conversation-empty{
   display:inline-flex;align-items:center;gap:.25rem;vertical-align:middle;
   margin-inline-start:.45rem;padding:.1rem .35rem;border:1px solid currentColor;border-radius:999px;
@@ -214,7 +203,6 @@ tr:hover td{background:#f9faff}
 .project-entry{display:inline-flex;align-items:center;gap:.3rem;min-width:0}
 .message-preview{
   display:block;
-  max-width:34rem;
   min-height:0;
   margin:.25rem 0 0;
   padding:.1rem 0;
@@ -230,13 +218,11 @@ tr:hover td{background:#f9faff}
   text-underline-offset:.16em;
 }
 .message-note{display:block;margin-top:.25rem;color:var(--muted);font-size:.875rem}
-.state-cell{width:var(--state-width);padding-inline:.7rem;white-space:nowrap}
-.actions-cell{width:var(--actions-width);white-space:nowrap}
-.state-summary{display:grid;grid-template-columns:minmax(7rem,max-content) 1fr;align-items:center;column-gap:.5rem}
-.state-summary .status{justify-self:start}
-.timestamp{display:grid;grid-template-columns:4em 1fr;align-items:baseline;column-gap:.4rem;margin-top:.2rem;color:#41506a;font-size:.8rem;font-variant-numeric:tabular-nums}
-/* Reserve four digits, five Japanese characters and a little room for fallback glyphs. */
-.session-elapsed{min-inline-size:calc(4ch + 5.25em);text-align:end;font-size:.8rem;font-weight:500;font-variant-numeric:tabular-nums}
+/* 1段目の左に製品アイコン・状態・経過日数・日時を並べ、右端に操作の塊を置く。 */
+.row-top{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;column-gap:1rem}
+.row-info{display:flex;flex-wrap:wrap;align-items:center;gap:.35rem .75rem}
+.session-elapsed{font-size:.8rem;font-weight:500;font-variant-numeric:tabular-nums}
+.timestamp{display:inline-flex;align-items:baseline;gap:.4rem;color:#41506a;font-size:.8rem;font-variant-numeric:tabular-nums;white-space:nowrap}
 .provider,.status{display:inline-flex;align-items:center;gap:.42rem;border-radius:6px;white-space:nowrap;padding:.25rem .48rem;font-weight:700;font-size:.875rem}
 .provider img{display:block;width:19px;height:19px;object-fit:contain}
 .provider.claude{color:#9a432b;background:#fff0e8}
@@ -250,8 +236,10 @@ tr:hover td{background:#f9faff}
 .category-continue{--category-color:#9a3412;--category-background:#fed7aa}
 .category-archive{--category-color:#306446;--category-background:#f0f8f2}
 .category-history{--category-color:#525252;--category-background:#f5f5f5}
-.row-actions{display:grid;grid-auto-rows:2rem;gap:.45rem;justify-content:end}
-.action-row{display:flex;gap:.45rem;justify-content:flex-end}
+/* 左側が折り返しても、操作は1段目の高さにそろえる。 */
+.row-actions{display:flex;gap:.45rem;align-self:start}
+/* 押せない操作は薄くするだけでなく、グレーの塗りつぶしと白いアイコンにして押せないことをはっきり示す。 */
+.row-actions button:disabled{opacity:1;background:#98a2b3;border-color:#98a2b3;color:#fff;cursor:not-allowed}
 .icon-action{
   display:grid;
   place-items:center;
@@ -278,7 +266,6 @@ tr:hover td{background:#f9faff}
 .folder-icon{fill:#facc15;stroke:#a16207}
 .branch-icon{stroke:#166534}
 .branch-dots{fill:#22c55e}
-.actions-cell{text-align:right}
 .danger{color:#a51232;border-color:#eab5c0}
 .danger:hover:not(:disabled){background:#fff1f2;border-color:#e1a6b4}
 .primary{background:#354eaa;color:#fff;border-color:#354eaa}

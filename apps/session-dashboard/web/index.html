@@ -62,6 +62,7 @@
         </div>
         <label id="age-filter" hidden>最終更新から <input id="days" type="number" min="1" max="3650" value="30"> 日より古い</label>
         <div id="cleanup-actions" class="cleanup-actions" hidden>
+          <label class="select-all" title="絞り込みに一致する候補をすべて選択"><input type="checkbox" id="select-all">すべて選択</label>
           <button type="button" id="batch-archive" data-action="archive" disabled>選択した履歴をアーカイブ</button>
           <button type="button" id="batch" data-action="delete" class="danger" disabled>選択した履歴を削除</button>
         </div>
@@ -69,11 +70,6 @@
       </form>
       <div class="table-scroll">
         <table aria-describedby="result-count">
-          <thead><tr>
-            <th id="select-column" scope="col" hidden><input type="checkbox" id="select-all" aria-label="絞り込みに一致する候補をすべて選択" title="絞り込みに一致する候補をすべて選択"></th>
-            <th scope="col">セッション</th>
-            <th scope="col" class="state-cell">状態・日時</th><th scope="col" class="actions-cell">操作</th>
-          </tr></thead>
           <tbody id="sessions"></tbody>
         </table>
       </div>
