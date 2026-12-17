@@ -918,6 +918,20 @@ $("grouping").addEventListener("change", (event) => {
 $("search-filters").addEventListener("submit", (event) => event.preventDefault());
 $("reset-filters").append(lineIcon("M3 3v6h6M3.5 9a9 9 0 1 1-.5 6"));
 $("reset-filters").addEventListener("click", resetFilters);
+const scrollTopButton = $("scroll-top");
+// Keep the button while it has focus so keyboard users do not lose their place.
+const updateScrollTopButton = () => {
+  scrollTopButton.hidden = window.scrollY < 200 && !scrollTopButton.matches(":focus-visible");
+};
+scrollTopButton.append(lineIcon("M12 19V5M5 12l7-7 7 7"));
+scrollTopButton.addEventListener("click", () => {
+  const smooth = !matchMedia("(prefers-reduced-motion: reduce)").matches;
+  window.scrollTo({top: 0, behavior: smooth ? "smooth" : "auto"});
+});
+// Switching windows also blurs the button; keep it until focus really moves elsewhere.
+scrollTopButton.addEventListener("blur", () => { if (document.hasFocus()) updateScrollTopButton(); });
+window.addEventListener("scroll", updateScrollTopButton, {passive: true});
+updateScrollTopButton();
 document.addEventListener("keydown", (event) => {
   if (event.repeat) return;
   if (event.defaultPrevented || event.isComposing || event.key === "Process" ||
