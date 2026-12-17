@@ -1,13 +1,52 @@
 """Read loaded Codex sessions that may be missing from ordinary history."""
 import base64
+from contextlib import closing
 import hashlib
 from http.client import HTTPException, parse_headers
 import json
 import os
 from pathlib import Path
 import socket
+import sqlite3
 import struct
 import time
+
+
+def deletion_locks():
+    """Read Linux writer locks without taking a lock that could block Codex."""
+    home = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
+    locked = set()
+    try:
+        writers = set()
+        for line in Path("/proc/locks").read_text().splitlines():
+            fields = line.split()
+            if len(fields) >= 6 and fields[1] == "FLOCK" and fields[3] == "WRITE":
+                major, minor, inode = fields[5].split(":")
+                writers.add((os.makedev(int(major, 16), int(minor, 16)), int(inode)))
+        for path in (home / "thread-writer-locks").glob("*.lock"):
+            try:
+                stat = path.stat()
+            except OSError:
+                continue
+            if (stat.st_dev, stat.st_ino) in writers:
+                locked.add(path.stem)
+        if not locked:
+            return locked
+
+        # Deleting a parent also deletes its descendants.
+        versions = {int(p.stem[6:]): p for p in home.glob("state_*.sqlite") if p.stem[6:].isdigit()}
+        if versions:
+            uri = versions[max(versions)].as_uri() + "?mode=ro"
+            with closing(sqlite3.connect(uri, uri=True, timeout=0.1)) as conn:
+                parents = dict(conn.execute("SELECT child_thread_id, parent_thread_id FROM thread_spawn_edges"))
+            for child in list(locked):
+                while child in parents and parents[child] not in locked:
+                    child = parents[child]
+                    locked.add(child)
+    except (OSError, ValueError, sqlite3.Error):
+        # Older Codex versions may lack the index. thread/delete remains authoritative.
+        pass
+    return locked
 
 
 class RpcError(RuntimeError):

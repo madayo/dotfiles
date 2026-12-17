@@ -13,7 +13,7 @@ import sys
 import threading
 import time
 
-from codex_loaded import loaded_threads
+from codex_loaded import deletion_locks, loaded_threads
 from state import ROOT, cli_process, database, start_time
 
 SOCKET = ROOT / "codex.sock"
@@ -178,7 +178,8 @@ def activity(launcher=None):
         session_id for session_id, path in rollouts.items()
         if ("codex", session_id) in opened and pending_choice(path)
     ]
-    return {"open": list(opened), "codexChoices": choices, "claudeSessions": claude_sessions}
+    return {"open": list(opened), "codexChoices": choices, "claudeSessions": claude_sessions,
+            "codexDeletionLocks": sorted(deletion_locks())}
 
 
 def codex_rate_limits(client):

@@ -159,17 +159,19 @@ class Dashboard:
                 (r["provider"], r["id"]): r for r in conn.execute("SELECT * FROM preferences")
             }
         live_activity_error = None
+        deletion_locks = set()
         try:
             runtime = history.bridge("local/activity")
             opened = {tuple(key) for key in runtime["open"]}
             choices = set(runtime["codexChoices"])
+            deletion_locks = {("codex", uid) for uid in runtime.get("codexDeletionLocks", [])}
             claude_live = {record["sessionId"]: record for record in runtime.get("claudeSessions", [])}
         except (OSError, ValueError, RuntimeError) as error:
             live_activity_error = error
             opened = {key for key, record in events.items() if record["open"]}
             choices = set()
             claude_live = {}
-        return events, preferences, opened, choices, claude_live, live_activity_error
+        return events, preferences, opened, choices, claude_live, deletion_locks, live_activity_error
 
     def reply(self, row, event):
         key = (row["provider"], row["id"])
@@ -210,7 +212,7 @@ class Dashboard:
         codex_loaded, codex_loaded_error = self.loaded_codex.snapshot(force)
         with self.lock:
             self.sync(force)
-            events, preferences, opened, choices, claude_live, _ = self.state()
+            events, preferences, opened, choices, claude_live, deletion_locks, _ = self.state()
             rows = []
             for provider in PROVIDERS:
                 records = self.histories[provider].copy()
@@ -270,6 +272,7 @@ class Dashboard:
                         "archived": archived, "archivedUntil": archived_until,
                         "updated": max(row["updated"], event["changed"] // 1_000_000 if phase else 0),
                         "historyAvailable": history_available,
+                        "deleteLocked": key in deletion_locks,
                         "conversationEmpty": conversation_empty and not (phase or reply_at),
                     })
             rows.sort(key=lambda row: row["updated"], reverse=True)
@@ -329,7 +332,7 @@ class Dashboard:
                 return [{**item, "ok": False, "error": "セッション状態を同期中です。もう一度お試しください。"}
                         for item in items]
             self.sync(force=True)
-            events, _, opened, _, _, live_activity_error = self.state()
+            events, _, opened, _, _, deletion_locks, live_activity_error = self.state()
             result = []
             for item in items:
                 provider, session_id = item["provider"], item["id"]
@@ -339,6 +342,8 @@ class Dashboard:
                     if action == "rename":
                         history.rename(*key, value)
                     elif action == "delete":
+                        if key in deletion_locks:
+                            raise Conflict("Codex がこのセッションまたは関連するサブエージェントを使用中のため削除できません。")
                         now = time.time_ns() // 1_000_000
                         with database() as conn:
                             conn.execute("BEGIN IMMEDIATE")

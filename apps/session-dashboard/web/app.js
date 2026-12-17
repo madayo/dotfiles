@@ -24,7 +24,7 @@ const providers = {
   codex: ["Codex", "codex.png"],
 };
 const usageLevels = [
-  {id: "low", min: 0, color: "淡い緑"},
+  {id: "low", min: 0, color: "淡い緑", note: "残りの数値は緑"},
   {id: "green", min: 20, color: "緑"},
   {id: "medium", min: 50, color: "琥珀色"},
   {id: "high", min: 80, color: "赤"},
@@ -35,6 +35,15 @@ const actionInfo = {
   archive: ["アーカイブ", "M4 4h16v4H4zM6 8v12h12V8M10 12h4"],
   restore: ["復元", "M4 11a8 8 0 1 1 2.3 6M4 5v6h6"],
   delete: ["削除", "M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v5m4-5v5"],
+  locked: ["削除ロック中", "M5 10h14v11H5zM8 10V7a4 4 0 0 1 8 0v3M12 14v3"],
+};
+const actionDescriptions = {
+  read: "最新の返信を確認済みにします。",
+  rename: "セッション名を変更します。",
+  archive: "指定した期間、セッションを整理候補から外します。",
+  restore: "アーカイブから通常の一覧に戻します。",
+  delete: "セッションと関連するサブエージェントの履歴を完全に削除します。",
+  locked: "Codex がこのセッションまたは関連するサブエージェントを使用中のため削除できません。ロックが解除されると自動で表示が更新されます。",
 };
 const projectIcons = {
   folder: "M3 7a2 2 0 0 1 2-2h4l3 3h7a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z",
@@ -234,6 +243,11 @@ function remainingTime(milliseconds) {
   return `あと${daysText}${hoursText}`;
 }
 
+function remainingPercent(used) {
+  // 0.1% 単位の整数で計算し、残りを実際より多く見せない。
+  return Math.max(0, 1000 - Math.ceil(used * 10)) / 10;
+}
+
 function renderUsageWindow(provider, duration, window) {
   const row = node("div", undefined, "usage-window");
   const header = node("div", undefined, "usage-window-heading");
@@ -243,16 +257,21 @@ function renderUsageWindow(provider, duration, window) {
   const remaining = reset * 1000 - Date.now();
   const expired = hasReset && remaining <= 0;
   const available = Number.isFinite(used) && used >= 0 && !expired;
-  let value = "使用率未取得";
-  if (expired) value = "更新待ち";
-  else if (available) value = `使用 ${usagePercentFormat.format(used)}%`;
-  header.append(node("strong", duration), node("span", value));
+  const value = node("span", "残り未取得");
+  if (expired) value.textContent = "更新待ち";
+  const level = available ? usageLevels.findLast(({min}) => used >= min).id : undefined;
+  if (available) {
+    const number = node("span", usagePercentFormat.format(remainingPercent(used)), "usage-remaining usage-level");
+    number.dataset.level = level;
+    value.replaceChildren("残り ", number, "%");
+  }
+  header.append(node("strong", duration), value);
   row.append(header);
   if (available) {
     const bar = node("progress", undefined, "usage-bar usage-level");
     bar.max = 100;
     bar.value = Math.min(100, used);
-    bar.dataset.level = usageLevels.findLast(({min}) => used >= min).id;
+    bar.dataset.level = level;
     bar.setAttribute("aria-label", `${providers[provider][0]} ${duration} の使用率`);
     row.append(bar);
   }
@@ -383,10 +402,31 @@ function openStatusHelp(event) {
   $("details-content").append(guide);
 }
 
+function openIconHelp(event) {
+  const button = event.currentTarget;
+  const lockRowKey = button.closest("tbody tr")?.dataset.key;
+  // 一覧は定期的に作り直されるため、行の削除ロックから開いたときは閉じる時点のボタンを探し直す。
+  const trigger = lockRowKey
+    ? () => [...$("sessions").rows].find((row) => row.dataset.key === lockRowKey)?.querySelector(".delete-lock") ?? $("icon-help")
+    : button;
+  openDetails("アイコンの説明", {trigger});
+  const guide = node("div", undefined, "status-guide icon-guide");
+  const list = node("dl");
+  for (const [action, [label, shape]] of Object.entries(actionInfo)) {
+    const term = node("dt");
+    const icon = node("span", undefined, action === "locked" ? "icon-action delete-lock" : "icon-action");
+    icon.append(lineIcon(shape));
+    term.append(icon, label);
+    list.append(term, node("dd", actionDescriptions[action]));
+  }
+  guide.append(list);
+  $("details-content").append(guide);
+}
+
 function openUsageHelp(event) {
   openDetails("使用率の色の説明", {trigger: event.currentTarget});
   const guide = node("ul", undefined, "usage-guide");
-  for (const [index, {id, min, color}] of usageLevels.entries()) {
+  for (const [index, {id, min, color, note}] of usageLevels.entries()) {
     const next = usageLevels[index + 1];
     const lower = min ? `${min}%以上` : "";
     const upper = next ? `${next.min}%未満` : "";
@@ -394,7 +434,7 @@ function openUsageHelp(event) {
     marker.dataset.level = id;
     marker.setAttribute("aria-hidden", "true");
     const item = node("li");
-    item.append(marker, node("span", `${lower}${upper} · ${color}`));
+    item.append(marker, node("span", `${lower}${upper} · ${color}${note ? `（${note}）` : ""}`));
     guide.append(item);
   }
   $("details-content").append(guide);
@@ -534,7 +574,14 @@ function rowNode(row) {
     } else if (!["processing", "permission", "awaiting_choice"].includes(row.status)) {
       organizeActions.append(actionButton("archive", () => openDialog("archive", [row])));
     }
-    if (!row.active && (showArchived || !(row.archivedUntil > Date.now()))) {
+    if (row.deleteLocked) {
+      const lock = actionButton("locked", openIconHelp);
+      lock.classList.add("delete-lock");
+      lock.title = actionDescriptions.locked;
+      lock.setAttribute("aria-label", "削除ロック中。アイコンの説明を開く");
+      lock.setAttribute("aria-haspopup", "dialog");
+      organizeActions.append(lock);
+    } else if (!row.active && (showArchived || !(row.archivedUntil > Date.now()))) {
       organizeActions.append(actionButton("delete", () => openDialog("delete", [row])));
     }
     group.append(updateActions, organizeActions);
@@ -543,12 +590,17 @@ function rowNode(row) {
   return tr;
 }
 
+function selectedForAction(rows, action) {
+  return rows.filter((row) => selected.has(keyFor(row)) && (action !== "delete" || !row.deleteLocked));
+}
+
 function updateSelection(rows) {
   const count = rows.filter((row) => selected.has(keyFor(row))).length;
   for (const button of $("cleanup-actions").querySelectorAll("button")) {
     const [label] = actionInfo[button.dataset.action];
-    button.disabled = !count;
-    button.textContent = count ? `${count} 件の履歴を${label}` : `選択した履歴を${label}`;
+    const eligible = selectedForAction(rows, button.dataset.action).length;
+    button.disabled = !eligible;
+    button.textContent = eligible ? `${eligible} 件の履歴を${label}` : `選択した履歴を${label}`;
   }
   $("select-all").checked = rows.length > 0 && count === rows.length;
   $("select-all").indeterminate = count > 0 && count < rows.length;
@@ -924,7 +976,7 @@ $("cleanup-actions").addEventListener("click", (event) => {
   if (!button) return;
   const action = button.dataset.action;
   const [label] = actionInfo[action];
-  const rows = visible(snapshot).filter((row) => selected.has(keyFor(row)));
+  const rows = selectedForAction(visible(snapshot), action);
   if (rows.length > batchLimit) {
     return showError(`履歴の${label}`, `一度に${label}できるのは ${batchLimit} 件です。`, true);
   }
@@ -936,6 +988,7 @@ $("refresh").addEventListener("click", () => {
   refreshRateLimits(true);
 });
 $("status-help").addEventListener("click", openStatusHelp);
+$("icon-help").addEventListener("click", openIconHelp);
 $("usage-help").addEventListener("click", openUsageHelp);
 for (const dialog of document.querySelectorAll("dialog")) {
   let pressedBackdrop = false;
@@ -956,7 +1009,7 @@ $("details-dialog").addEventListener("close", () => {
   if (detailsRow) {
     const row = [...$("sessions").rows].find((row) => row.dataset.key === detailsRow);
     row?.querySelector(".message-preview")?.focus({preventScroll: true});
-  } else detailsTrigger?.focus({preventScroll: true});
+  } else (typeof detailsTrigger === "function" ? detailsTrigger() : detailsTrigger)?.focus({preventScroll: true});
   detailsRow = undefined;
   detailsTrigger = undefined;
 });
