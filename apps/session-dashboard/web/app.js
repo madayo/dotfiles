@@ -4,21 +4,25 @@ const $ = (id) => document.getElementById(id);
 const statusCategories = {
   waiting: {color: "青", label: "処理中"},
   cli: {color: "赤", label: "CUI 対応"},
-  review: {color: "琥珀色", label: "未読"},
-  continue: {color: "オレンジ", label: "要観察"},
-  archive: {color: "緑", label: "アーカイブ"},
+  idle: {color: "琥珀色", label: "入力待ち"},
   history: {color: "灰色", label: "履歴のみ"},
 };
+// 状態は CUI 上の AI の動きだけで決まる。
 const statusInfo = {
   processing: ["◷", "処理中", "waiting", "AI が応答を作成中、または処理の完了を待っています。"],
   permission: ["🔒", "承認待ち", "cli", "CUI で実行を承認または拒否してください。"],
   awaiting_choice: ["☷", "選択待ち", "cli", "CUI で選択または回答してください。"],
-  unread: ["!", "未読", "review", "新しい返信を確認してください。読んだら「既読にする」を押せます。"],
-  read: ["✓", "既読", "continue", "最新の返信は確認済みです。続きがあるセッションとして様子を見ます。新しい返信が届くと未読になります。"],
-  archived: ["▣", "アーカイブ", "archive", "見返したり、やり取りを再開したりできるように保管しています。状態フィルターの「アーカイブ」で表示を切り替えられます。"],
-  history_only: ["▤", "履歴のみ", "history", "ローカル履歴から確認できるセッションです。対応状況は不明です。"],
-  history_pending: ["▤", "履歴未保存", "history", "CLI でセッションが開かれました。会話履歴が保存されると履歴の操作が使えます。"],
+  idle: ["❯", "入力待ち", "idle", "AI の応答が終わり、CUI で次の指示を待っています。"],
+  history_only: ["▤", "履歴のみ", "history", "CUI で開いていないセッションです。ローカル履歴から確認できます。"],
+  history_pending: ["▤", "履歴未保存", "history", "CUI で開いていないセッションで、会話履歴はまだ保存されていません。保存されると履歴の操作が使えます。"],
 };
+// 未読・既読の印は今は表示しないが、statusInfo と同じ形で再利用できるよう残す。
+const replyMarks = {
+  unread: ["!", "未読", "review", "新しい返信を確認してください。読んだら「既読にする」を押せます。"],
+  read: ["✓", "既読", "continue", "最新の返信は確認済みです。新しい返信が届くと未読になります。"],
+};
+// 「既読にする」は行に表示しないため、アイコンの説明からも外す。
+const hiddenActions = new Set(["read"]);
 const providers = {
   claude: ["Claude Code", "claude.png"],
   codex: ["Codex", "codex.png"],
@@ -32,16 +36,12 @@ const usageLevels = [
 const actionInfo = {
   read: ["既読にする", "M5 12l4 4L19 6"],
   rename: ["名前変更", "M15 5l4 4M4 16L16.5 3.5a2 2 0 0 1 3 3L7 19l-4 1 1-4z"],
-  archive: ["アーカイブ", "M4 4h16v4H4zM6 8v12h12V8M10 12h4"],
-  restore: ["復元", "M4 11a8 8 0 1 1 2.3 6M4 5v6h6"],
   delete: ["削除", "M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v5m4-5v5"],
   locked: ["削除ロック中", "M5 10h14v11H5zM8 10V7a4 4 0 0 1 8 0v3M12 14v3"],
 };
 const actionDescriptions = {
   read: "最新の返信を確認済みにします。",
   rename: "セッション名を変更します。",
-  archive: "指定した期間、セッションを整理候補から外します。",
-  restore: "アーカイブから通常の一覧に戻します。",
   delete: "セッションと関連するサブエージェントの履歴を完全に削除します。",
   locked: "Codex がこのセッションまたは関連するサブエージェントを使用中のため削除できません。ロックが解除されると自動で表示が更新されます。",
 };
@@ -193,7 +193,7 @@ function showToast(text) {
 }
 
 function categoryFor(row) {
-  return row.archived ? "archive" : statusInfo[row.status][2];
+  return statusInfo[row.status][2];
 }
 
 function visible(rows) {
@@ -209,7 +209,7 @@ function visible(rows) {
       (value) => value && value.toLocaleLowerCase().includes(query))) return false;
     if (cleaningUp) return $("days").validity.valid && days > 0 &&
       row.historyAvailable && !row.active && row.updated > 0 &&
-      row.updated < now - days * day && (!row.archivedUntil || row.archivedUntil <= now);
+      row.updated < now - days * day;
     return enabledStatuses.has(categoryFor(row));
   });
 }
@@ -413,6 +413,7 @@ function openIconHelp(event) {
   const guide = node("div", undefined, "status-guide icon-guide");
   const list = node("dl");
   for (const [action, [label, shape]] of Object.entries(actionInfo)) {
+    if (hiddenActions.has(action)) continue;
     const term = node("dt");
     const icon = node("span", undefined, action === "locked" ? "icon-action delete-lock" : "icon-action");
     icon.append(lineIcon(shape));
@@ -501,7 +502,6 @@ function timestampLine(label, value) {
 function rowNode(row) {
   const tr = node("tr");
   tr.dataset.key = keyFor(row);
-  const showArchived = row.archived && !cleaningUp;
   if (cleaningUp) {
     const checkCell = node("td", undefined, "select-cell");
     const check = node("input");
@@ -549,27 +549,10 @@ function rowNode(row) {
     session.append(previews);
   }
   if (cleaningUp) session.append(node("p", `最終更新から ${Math.floor((Date.now() - row.updated) / day)} 日経過`, "project"));
-  if (showArchived && row.archivedUntil) {
-    const deadline = node("p", "保護期限 " + dateFormat.format(row.archivedUntil), "project");
-    const remainingDays = Math.ceil((row.archivedUntil - Date.now()) / day);
-    deadline.append(" ", node("span", remainingDays > 0 ? `あと${remainingDays}日` : "期限切れ", "archive-remaining"));
-    session.append(deadline);
-  }
-  // 4種類の操作を常に同じ位置に並べ、使えない操作は押せない状態で表示する。
+  // 操作を常に同じ位置に並べ、使えない操作は押せない状態で表示する。
   const history = row.historyAvailable;
-  const read = actionButton("read", () => act("read", [row]));
-  if (!history || row.status !== "unread") {
-    read.disabled = true;
-  } else if (!row.replyId || row.replyId.startsWith("event:")) {
-    read.disabled = true;
-    read.title = "返信が履歴に保存されるのを待っています";
-  }
   const rename = actionButton("rename", () => openDialog("rename", [row]));
   rename.disabled = !history || cleaningUp;
-  const organize = showArchived
-    ? actionButton("restore", () => act("restore", [row]))
-    : actionButton("archive", () => openDialog("archive", [row]));
-  organize.disabled = !history || (!showArchived && ["processing", "permission", "awaiting_choice"].includes(row.status));
   let removal;
   if (history && row.deleteLocked) {
     removal = actionButton("locked", openIconHelp);
@@ -579,9 +562,9 @@ function rowNode(row) {
     removal.setAttribute("aria-haspopup", "dialog");
   } else {
     removal = actionButton("delete", () => openDialog("delete", [row]));
-    removal.disabled = !history || row.active || (!showArchived && row.archivedUntil > Date.now());
+    removal.disabled = !history || row.active;
   }
-  group.append(read, rename, organize, removal);
+  group.append(rename, removal);
   tr.append(session);
   return tr;
 }
@@ -774,38 +757,27 @@ async function refresh(force = false, notify = false) {
 function openDialog(action, rows) {
   cancelSearchShortcut();
   const deleting = action === "delete";
-  const archiving = action === "archive";
-  const confirmedArchiveUntil = deleting && !cleaningUp && rows[0].archived ?
-    rows[0].archivedUntil ?? undefined : undefined;
-  pendingDialog = {action, rows, fromCleanup: archiving && cleaningUp, confirmedArchiveUntil};
-  const archiveBatch = archiving && rows.length > 1;
-  $("dialog-title").textContent = deleting ? "履歴を完全に削除" : archiving ? "セッションをアーカイブ" : "セッション名を変更";
+  pendingDialog = {action, rows};
+  $("dialog-title").textContent = deleting ? "履歴を完全に削除" : "セッション名を変更";
   $("dialog-message").textContent = deleting ?
-    "選択した履歴と、関連するサブエージェントの履歴を完全に削除します。" :
-    archiveBatch ? `選択した ${rows.length} 件を、指定した期間だけ整理候補から外します。` : rows[0].title;
-  if (confirmedArchiveUntil !== undefined) {
-    $("dialog-message").prepend(`アーカイブの保護期限は ${dateFormat.format(confirmedArchiveUntil)} です。`);
-  }
-  $("dialog-sessions").hidden = !(deleting || archiveBatch);
+    "選択した履歴と、関連するサブエージェントの履歴を完全に削除します。" : rows[0].title;
+  $("dialog-sessions").hidden = !deleting;
   $("dialog-sessions").replaceChildren(...rows.map((row) => node("li", providers[row.provider][0] + " · " + row.title)));
   $("title-label").hidden = action !== "rename";
   $("title-input").value = rows[0].title;
-  $("retention-label").hidden = !archiving;
-  $("retention").value = 30;
-  $("confirm").textContent = deleting ? "完全に削除" : archiving ? "アーカイブ" : "保存";
+  $("confirm").textContent = deleting ? "完全に削除" : "保存";
   $("confirm").className = deleting ? "danger" : "primary";
   $("dialog").showModal();
   if (action === "rename") $("title-input").focus();
-  else if (archiving) $("retention").focus();
   else if (deleting) $("cancel").focus();
 }
 
-async function act(action, rows, value, {fromCleanup = false, confirmedArchiveUntil} = {}) {
+async function act(action, rows, value) {
   try {
     const data = await fetchJson("api/actions", {
       method: "POST", headers: {"Content-Type": "application/json"},
       body: JSON.stringify({action, items: rows.map(({provider, id, updated, replyId}) => (
-        {provider, id, updated, replyId})), value, fromCleanup, confirmedArchiveUntil}),
+        {provider, id, updated, replyId})), value}),
     });
     for (const result of data.results) {
       if (result.ok) selected.delete(keyFor(result));
@@ -815,7 +787,7 @@ async function act(action, rows, value, {fromCleanup = false, confirmedArchiveUn
       }
     }
     if (data.results.every((result) => result.ok)) {
-      const completed = action === "delete" || action === "archive";
+      const completed = action === "delete";
       showToast(completed ? `${rows.length} 件の履歴を${actionInfo[action][0]}しました。` : "更新しました。");
     }
   } catch (error) {
@@ -1034,12 +1006,11 @@ $("details-dialog").addEventListener("close", () => {
 $("cancel").addEventListener("click", () => $("dialog").close());
 $("dialog-form").addEventListener("submit", (event) => {
   event.preventDefault();
-  const {action, rows, ...options} = pendingDialog;
-  const value = action === "rename" ? $("title-input").value.trim() :
-    action === "archive" ? Number($("retention").value) : undefined;
+  const {action, rows} = pendingDialog;
+  const value = action === "rename" ? $("title-input").value.trim() : undefined;
   if (action === "rename" && !value) return $("title-input").focus();
   $("dialog").close();
-  act(action, rows, value, options);
+  act(action, rows, value);
 });
 document.addEventListener("visibilitychange", () => {
   if (document.hidden) {
