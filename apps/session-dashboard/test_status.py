@@ -52,6 +52,13 @@ class StatusTests(unittest.TestCase):
         self.runtime["open"] = [["codex", "s"]]
         self.assertEqual(self.status(), "permission")
 
+    def test_turn_running_on_the_loaded_app_server_is_processing(self):
+        loaded = dict(self.dashboard.histories["codex"]["s"], nativeActive=True, conversationEmpty=False)
+        self.enterContext(patch.object(self.dashboard.loaded_codex, "snapshot", return_value=({"s": loaded}, None)))
+        row = self.dashboard.rows()["sessions"][0]
+        self.assertEqual(row["status"], "processing")
+        self.assertTrue(row["active"])
+
     def test_labels_are_replaced_in_display_order_and_removed_with_the_session(self):
         item = {"provider": "codex", "id": "s", "updated": 1}
         self.enterContext(patch.object(app, "flush_events", return_value=True))

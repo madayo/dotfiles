@@ -262,13 +262,16 @@ class Dashboard:
                             reply_id = None
                     if not reply_id and reply_at:
                         reply_id = f"event:{reply_at}"
-                    active = key in opened or row["nativeActive"]
+                    # The history list and the loaded threads come from different Codex App Servers, so a turn
+                    # running on either one counts.
+                    native_active = row["nativeActive"] or bool(loaded_codex_row and loaded_codex_row["nativeActive"])
+                    active = key in opened or native_active
                     # The status follows the CLI only. A running Claude Code process is open even before its hooks
                     # are recorded, while Codex keeps loaded threads after the CLI closes. Codex can also run a turn
                     # without hooks (such as a subagent), so its own active flag counts as processing.
                     cli_open = active or (provider == "claude" and key_id in claude_live)
                     status = phase or (
-                        "processing" if row["nativeActive"] else
+                        "processing" if native_active else
                         "idle" if cli_open else
                         "history_pending" if loaded and not history_available else "history_only"
                     )
@@ -276,7 +279,7 @@ class Dashboard:
                     if loaded_codex_row is not None and history_available:
                         conversation_empty = (
                             loaded_codex_row["conversationEmpty"] and loaded_codex_row["updated"] >= row["updated"]
-                            and not (row["nativeActive"] or reply_id or read_reply)
+                            and not (native_active or reply_id or read_reply)
                         )
                     rows.append({
                         **row, "status": status, "active": active, "replyId": reply_id,
