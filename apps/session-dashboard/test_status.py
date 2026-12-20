@@ -52,6 +52,18 @@ class StatusTests(unittest.TestCase):
         self.runtime["open"] = [["codex", "s"]]
         self.assertEqual(self.status(), "permission")
 
+    def test_labels_are_replaced_in_display_order_and_removed_with_the_session(self):
+        item = {"provider": "codex", "id": "s", "updated": 1}
+        self.enterContext(patch.object(app, "flush_events", return_value=True))
+        delete = self.enterContext(patch.object(app.history, "delete"))
+        self.assertTrue(self.dashboard.mutate("label", [item], ["archive", "delete_planned"])[0]["ok"])
+        self.assertEqual(self.dashboard.rows()["sessions"][0]["labels"], ["delete_planned", "archive"])
+        self.assertTrue(self.dashboard.mutate("label", [item], ["needs_check"])[0]["ok"])
+        self.assertEqual(self.dashboard.rows()["sessions"][0]["labels"], ["needs_check"])
+        self.assertTrue(self.dashboard.mutate("delete", [item], None)[0]["ok"])
+        delete.assert_called_once()
+        self.assertEqual(self.dashboard.labels(), {})
+
     def test_archive_fields_are_gone(self):
         row = self.dashboard.rows()["sessions"][0]
         self.assertNotIn("archived", row)

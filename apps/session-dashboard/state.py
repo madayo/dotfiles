@@ -31,6 +31,12 @@ CREATE TABLE IF NOT EXISTS preferences (
     read_reply TEXT,
     PRIMARY KEY (provider, id)
 );
+CREATE TABLE IF NOT EXISTS session_labels (
+    provider TEXT NOT NULL,
+    id TEXT NOT NULL,
+    label TEXT NOT NULL,
+    PRIMARY KEY (provider, id, label)
+);
 CREATE TABLE IF NOT EXISTS codex_rollouts (
     id TEXT PRIMARY KEY,
     path TEXT NOT NULL

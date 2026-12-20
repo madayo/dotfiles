@@ -35,6 +35,9 @@
         <label class="all-statuses"><input type="checkbox" id="all-statuses" form="search-filters" checked><span>すべて</span></label>
       </fieldset>
     </nav>
+    <fieldset id="label-filters" class="label-filters">
+      <legend class="visually-hidden">ラベルフィルター</legend>
+    </fieldset>
     <section id="errors" class="error-panel" aria-labelledby="errors-title" hidden>
       <h2 id="errors-title">エラー</h2>
       <div id="error-list" aria-live="polite" aria-relevant="additions"></div>
@@ -81,6 +84,7 @@
       <p id="dialog-message"></p>
       <ul id="dialog-sessions" hidden></ul>
       <label id="title-label" hidden>新しいタイトル<input type="text" id="title-input" maxlength="200"></label>
+      <fieldset id="label-choices" class="label-choices" hidden><legend class="visually-hidden">ラベル</legend><div id="label-choice-list" class="label-choice-list"></div></fieldset>
       <div class="dialog-actions">
         <button type="button" id="cancel">キャンセル</button>
         <button type="submit" class="primary" id="confirm">保存</button>

@@ -12,7 +12,9 @@ from .events import flush_events
 from .state import ROOT, database
 
 PROVIDERS = ("claude", "codex")
-SESSION_ACTIONS = {"read", "rename", "delete"}
+SESSION_ACTIONS = {"read", "rename", "delete", "label"}
+# Fixed labels the user attaches by hand, in display order. Keep in sync with sessionLabels in web/app.js.
+SESSION_LABELS = ("delete_planned", "release_waiting", "reply_waiting", "order_waiting", "needs_decision", "needs_check", "archive")
 RATE_LIMIT_POLL_SECONDS = 120
 REPLY_SYNC_GRACE_SECONDS = 60
 
@@ -207,11 +209,20 @@ class Dashboard:
                 pending[session_id] = entry
         self.pending_replies[provider] = pending
 
+    @staticmethod
+    def labels():
+        labels = {}
+        with database() as conn:
+            for record in conn.execute("SELECT provider, id, label FROM session_labels"):
+                labels.setdefault((record["provider"], record["id"]), set()).add(record["label"])
+        return {key: [label for label in SESSION_LABELS if label in found] for key, found in labels.items()}
+
     def rows(self, force=False):
         codex_loaded, codex_loaded_error = self.loaded_codex.snapshot(force)
         with self.lock:
             self.sync(force)
             events, preferences, opened, choices, claude_live, deletion_locks, _ = self.state()
+            labels = self.labels()
             rows = []
             for provider in PROVIDERS:
                 records = self.histories[provider].copy()
@@ -273,6 +284,7 @@ class Dashboard:
                         "historyAvailable": history_available,
                         "deleteLocked": key in deletion_locks,
                         "conversationEmpty": conversation_empty and not (phase or reply_at),
+                        "labels": labels.get(key, []),
                     })
             rows.sort(key=lambda row: row["updated"], reverse=True)
             errors = self.errors.copy()
@@ -358,10 +370,18 @@ class Dashboard:
                         with database() as conn:
                             conn.execute("DELETE FROM activity WHERE provider=? AND id=?", key)
                             conn.execute("DELETE FROM preferences WHERE provider=? AND id=?", key)
+                            conn.execute("DELETE FROM session_labels WHERE provider=? AND id=?", key)
                             if provider == "codex":
                                 conn.execute("DELETE FROM codex_rollouts WHERE id=?", (session_id,))
                     elif action == "read":
                         self.mark_read(row, item, events.get(key))
+                    elif action == "label":
+                        with database() as conn:
+                            conn.execute("DELETE FROM session_labels WHERE provider=? AND id=?", key)
+                            conn.executemany(
+                                "INSERT INTO session_labels (provider,id,label) VALUES (?,?,?)",
+                                [(*key, label) for label in value],
+                            )
                     result.append({"provider": provider, "id": session_id, "ok": True})
                 except (Conflict, RuntimeError, ValueError, OSError, sqlite3.Error) as error:
                     result.append({"provider": provider, "id": session_id, "ok": False, "error": error_detail(error)})
@@ -452,6 +472,11 @@ class Application:
                 any(ord(character) < 32 for character in value)
             ):
                 raise ValueError("名前は 1〜200 文字で指定してください。")
+            if action == "label" and (
+                not isinstance(value, list) or len(set(value)) != len(value) or
+                any(label not in SESSION_LABELS for label in value)
+            ):
+                raise ValueError("ラベルの指定が不正です。")
         except (ValueError, AttributeError, KeyError, TypeError) as error:
             return request.respond(HTTPStatus.BAD_REQUEST, {"error": error_detail(error)})
         try:
