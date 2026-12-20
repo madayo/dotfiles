@@ -12,8 +12,9 @@ from .events import flush_events
 from .state import ROOT, database
 
 PROVIDERS = ("claude", "codex")
-DAY_MS = 86_400_000
-SESSION_ACTIONS = {"read", "rename", "delete", "archive", "restore"}
+SESSION_ACTIONS = {"read", "rename", "delete", "label"}
+# Fixed labels the user attaches by hand, in display order. Keep in sync with sessionLabels in web/app.js.
+SESSION_LABELS = ("delete_planned", "release_waiting", "reply_waiting", "order_waiting", "needs_decision", "needs_check", "archive")
 RATE_LIMIT_POLL_SECONDS = 120
 REPLY_SYNC_GRACE_SECONDS = 60
 
@@ -208,11 +209,20 @@ class Dashboard:
                 pending[session_id] = entry
         self.pending_replies[provider] = pending
 
+    @staticmethod
+    def labels():
+        labels = {}
+        with database() as conn:
+            for record in conn.execute("SELECT provider, id, label FROM session_labels"):
+                labels.setdefault((record["provider"], record["id"]), set()).add(record["label"])
+        return {key: [label for label in SESSION_LABELS if label in found] for key, found in labels.items()}
+
     def rows(self, force=False):
         codex_loaded, codex_loaded_error = self.loaded_codex.snapshot(force)
         with self.lock:
             self.sync(force)
             events, preferences, opened, choices, claude_live, deletion_locks, _ = self.state()
+            labels = self.labels()
             rows = []
             for provider in PROVIDERS:
                 records = self.histories[provider].copy()
@@ -229,7 +239,7 @@ class Dashboard:
                         records[key[1]] = {
                             "id": key[1], "provider": provider, "title": "新しいセッション",
                             "project": event["cwd"] or "", "branch": None, "created": None, "updated": 0,
-                            "nativeArchive": False, "nativeActive": False,
+                            "nativeActive": False,
                         }
                 self.retain_replies(provider, records, events)
                 for key_id, row in records.items():
@@ -243,37 +253,41 @@ class Dashboard:
                     if provider == "codex" and key_id in choices and phase == "processing":
                         phase = "awaiting_choice"
                     reply_at = event["reply"] if event else 0
-                    archived_until = pref["archived_until"] if pref else None
-                    archived = archived_until is not None or row["nativeArchive"]
                     read_reply = pref["read_reply"] if pref else None
                     track_reply = reply_at > 0 or row["updated"] > self.created // 1_000_000 or read_reply
                     reply_id = None
-                    if track_reply and not phase and history_available and not archived:
+                    if track_reply and not phase and history_available:
                         reply_id, reply_time = self.reply(row, event)
                         if reply_time and reply_time < self.created // 1_000_000 and not reply_at and not read_reply:
                             reply_id = None
                     if not reply_id and reply_at:
                         reply_id = f"event:{reply_at}"
+                    # The history list and the loaded threads come from different Codex App Servers, so a turn
+                    # running on either one counts.
+                    native_active = row["nativeActive"] or bool(loaded_codex_row and loaded_codex_row["nativeActive"])
+                    active = key in opened or native_active
+                    # The status follows the CLI only. A running Claude Code process is open even before its hooks
+                    # are recorded, while Codex keeps loaded threads after the CLI closes. Codex can also run a turn
+                    # without hooks (such as a subagent), so its own active flag counts as processing.
+                    cli_open = active or (provider == "claude" and key_id in claude_live)
                     status = phase or (
-                        "archived" if archived else
-                        "read" if reply_id and reply_id == read_reply else
-                        "unread" if reply_id else
+                        "processing" if native_active else
+                        "idle" if cli_open else
                         "history_pending" if loaded and not history_available else "history_only"
                     )
-                    active = key in opened or row["nativeActive"]
                     conversation_empty = bool(row.get("conversationEmpty"))
                     if loaded_codex_row is not None and history_available:
                         conversation_empty = (
                             loaded_codex_row["conversationEmpty"] and loaded_codex_row["updated"] >= row["updated"]
-                            and not (row["nativeActive"] or reply_id or read_reply)
+                            and not (native_active or reply_id or read_reply)
                         )
                     rows.append({
                         **row, "status": status, "active": active, "replyId": reply_id,
-                        "archived": archived, "archivedUntil": archived_until,
                         "updated": max(row["updated"], event["changed"] // 1_000_000 if phase else 0),
                         "historyAvailable": history_available,
                         "deleteLocked": key in deletion_locks,
                         "conversationEmpty": conversation_empty and not (phase or reply_at),
+                        "labels": labels.get(key, []),
                     })
             rows.sort(key=lambda row: row["updated"], reverse=True)
             errors = self.errors.copy()
@@ -292,7 +306,7 @@ class Dashboard:
             "title": live["name"] if named else "新しいセッション",
             "project": live.get("cwd") or "", "branch": None,
             "created": created, "updated": created or 0,
-            "nativeArchive": False, "nativeActive": False,
+            "nativeActive": False,
             # Without a file, emptiness needs both the idle process and a quiet hook record.
             # A file written before the next history sync means a prompt may have been saved.
             "conversationEmpty": bool(
@@ -326,13 +340,13 @@ class Dashboard:
                 ON CONFLICT(provider,id) DO UPDATE SET read_reply=excluded.read_reply
             """, (*key, reply_id))
 
-    def mutate(self, action, items, value, *, from_cleanup=False, confirmed_archive_until=None):
+    def mutate(self, action, items, value):
         with self.lock:
             if not flush_events():
                 return [{**item, "ok": False, "error": "セッション状態を同期中です。もう一度お試しください。"}
                         for item in items]
             self.sync(force=True)
-            events, _, opened, _, _, deletion_locks, live_activity_error = self.state()
+            events, _, opened, _, _, deletion_locks, _ = self.state()
             result = []
             for item in items:
                 provider, session_id = item["provider"], item["id"]
@@ -344,56 +358,33 @@ class Dashboard:
                     elif action == "delete":
                         if key in deletion_locks:
                             raise Conflict("Codex がこのセッションまたは関連するサブエージェントを使用中のため削除できません。")
-                        now = time.time_ns() // 1_000_000
                         with database() as conn:
                             conn.execute("BEGIN IMMEDIATE")
                             activity = conn.execute(
                                 "SELECT * FROM activity WHERE provider=? AND id=?", key
                             ).fetchone()
-                            prefs = conn.execute(
-                                "SELECT archived_until FROM preferences WHERE provider=? AND id=?", key
-                            ).fetchone()
                             if (key in opened or row["nativeActive"] or
                                 (activity and activity["open"] and
                                  (key not in events or activity["changed"] != events[key]["changed"]))):
                                 raise Conflict("CUI で開いているセッションです。")
-                            archived_until = prefs["archived_until"] if prefs else None
-                            if confirmed_archive_until is not None and confirmed_archive_until != archived_until:
-                                raise Conflict("アーカイブの保護期限が変わりました。もう一度確認してください。")
-                            if (archived_until or 0) > now and confirmed_archive_until is None:
-                                raise Conflict("アーカイブの保存期限内です。")
-                            if archived_until is not None and live_activity_error is not None:
-                                raise Conflict(
-                                    "CUI の稼働状態を確認できません。しばらくしてからもう一度お試しください。\n"
-                                    + error_detail(live_activity_error)
-                                ) from live_activity_error
                             if item.get("updated") != row["updated"]:
                                 raise Conflict("履歴が更新されました。もう一度確認してください。")
                         history.delete(*key)
                         with database() as conn:
                             conn.execute("DELETE FROM activity WHERE provider=? AND id=?", key)
                             conn.execute("DELETE FROM preferences WHERE provider=? AND id=?", key)
+                            conn.execute("DELETE FROM session_labels WHERE provider=? AND id=?", key)
                             if provider == "codex":
                                 conn.execute("DELETE FROM codex_rollouts WHERE id=?", (session_id,))
                     elif action == "read":
                         self.mark_read(row, item, events.get(key))
-                    elif action in {"archive", "restore"}:
-                        if action == "restore" and row["nativeArchive"]:
-                            history.bridge("thread/unarchive", threadId=session_id)
-                        if action == "archive":
-                            event = events.get(key)
-                            if row["nativeActive"] or (key in opened and event and event["phase"]):
-                                raise Conflict("処理が終わったあとでアーカイブできます。")
-                            if key in opened and (event is None or not event["open"]):
-                                raise Conflict("CUI で開いているセッションの状態を確認できません。")
-                            if from_cleanup and item.get("updated") != row["updated"]:
-                                raise Conflict("履歴が更新されました。もう一度確認してください。")
-                        deadline = time.time_ns() // 1_000_000 + value * DAY_MS if action == "archive" else None
+                    elif action == "label":
                         with database() as conn:
-                            conn.execute("""
-                                INSERT INTO preferences (provider,id,archived_until) VALUES (?,?,?)
-                                ON CONFLICT(provider,id) DO UPDATE SET archived_until=excluded.archived_until
-                            """, (*key, deadline))
+                            conn.execute("DELETE FROM session_labels WHERE provider=? AND id=?", key)
+                            conn.executemany(
+                                "INSERT INTO session_labels (provider,id,label) VALUES (?,?,?)",
+                                [(*key, label) for label in value],
+                            )
                     result.append({"provider": provider, "id": session_id, "ok": True})
                 except (Conflict, RuntimeError, ValueError, OSError, sqlite3.Error) as error:
                     result.append({"provider": provider, "id": session_id, "ok": False, "error": error_detail(error)})
@@ -474,33 +465,25 @@ class Application:
                 raise ValueError("未対応のセッション操作です。")
             if not isinstance(items, list) or not 1 <= len(items) <= 100:
                 raise ValueError("対象を 1〜100 件指定してください。")
-            if action not in {"archive", "delete"} and len(items) != 1:
-                raise ValueError("一括操作できるのはアーカイブと削除です。")
+            if action != "delete" and len(items) != 1:
+                raise ValueError("一括操作できるのは削除です。")
             if any(not isinstance(i.get("provider"), str) or not isinstance(i.get("id"), str) for i in items):
                 raise ValueError("製品とセッション ID を指定してください。")
             value = payload.get("value")
-            from_cleanup = payload.get("fromCleanup", False)
-            if type(from_cleanup) is not bool:
-                raise ValueError("整理画面からの操作かどうかは真偽値で指定してください。")
-            confirmed_archive_until = payload.get("confirmedArchiveUntil")
-            if confirmed_archive_until is not None and (
-                action != "delete" or len(items) != 1 or from_cleanup or
-                type(confirmed_archive_until) is not int or confirmed_archive_until <= 0
-            ):
-                raise ValueError("保護期限を指定できるのはアーカイブの個別削除です。")
             if action == "rename" and (
                 not isinstance(value, str) or not 1 <= len(value.strip()) <= 200 or
                 any(ord(character) < 32 for character in value)
             ):
                 raise ValueError("名前は 1〜200 文字で指定してください。")
-            if action == "archive" and (type(value) is not int or not 1 <= value <= 3650):
-                raise ValueError("保護期間は 1〜3650 日で指定してください。")
+            if action == "label" and (
+                not isinstance(value, list) or len(set(value)) != len(value) or
+                any(label not in SESSION_LABELS for label in value)
+            ):
+                raise ValueError("ラベルの指定が不正です。")
         except (ValueError, AttributeError, KeyError, TypeError) as error:
             return request.respond(HTTPStatus.BAD_REQUEST, {"error": error_detail(error)})
         try:
-            results = self.dashboard.mutate(
-                action, items, value, from_cleanup=from_cleanup, confirmed_archive_until=confirmed_archive_until,
-            )
+            results = self.dashboard.mutate(action, items, value)
         except Exception as error:
             logging.exception("Dashboard action request failed")
             return request.respond(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": error_detail(error)})

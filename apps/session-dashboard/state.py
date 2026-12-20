@@ -29,8 +29,13 @@ CREATE TABLE IF NOT EXISTS preferences (
     provider TEXT NOT NULL,
     id TEXT NOT NULL,
     read_reply TEXT,
-    archived_until INTEGER,
     PRIMARY KEY (provider, id)
+);
+CREATE TABLE IF NOT EXISTS session_labels (
+    provider TEXT NOT NULL,
+    id TEXT NOT NULL,
+    label TEXT NOT NULL,
+    PRIMARY KEY (provider, id, label)
 );
 CREATE TABLE IF NOT EXISTS codex_rollouts (
     id TEXT PRIMARY KEY,
@@ -39,12 +44,23 @@ CREATE TABLE IF NOT EXISTS codex_rollouts (
 """
 
 
+def drop_archive_column(conn):
+    # The dashboard no longer archives sessions; stored deadlines are discarded.
+    if any(column["name"] == "archived_until" for column in conn.execute("PRAGMA table_info(preferences)")):
+        try:
+            conn.execute("ALTER TABLE preferences DROP COLUMN archived_until")
+        except sqlite3.OperationalError:
+            # Another process may have dropped it first, or the database is busy; the next connection retries.
+            pass
+
+
 @contextlib.contextmanager
 def database():
     ROOT.mkdir(mode=0o700, parents=True, exist_ok=True)
     with contextlib.closing(sqlite3.connect(ROOT / "dashboard.sqlite", timeout=1.5)) as conn:
         conn.row_factory = sqlite3.Row
         conn.executescript(SCHEMA)
+        drop_archive_column(conn)
         with conn:
             yield conn
 

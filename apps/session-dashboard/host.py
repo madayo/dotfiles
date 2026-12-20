@@ -17,7 +17,7 @@ from codex_loaded import deletion_locks, loaded_threads
 from state import ROOT, cli_process, database, start_time
 
 SOCKET = ROOT / "codex.sock"
-METHODS = {"thread/list", "thread/turns/list", "thread/name/set", "thread/delete", "thread/unarchive"}
+METHODS = {"thread/list", "thread/turns/list", "thread/name/set", "thread/delete"}
 RATE_LIMIT_WINDOWS = {300: "5h", 10_080: "1w"}
 
 

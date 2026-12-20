@@ -32,7 +32,7 @@ def bridge(method, **params):
     return reply["result"]
 
 
-def codex_row(thread, archived=False):
+def codex_row(thread):
     created_at = thread.get("createdAt")
     return {
         "id": thread["id"], "provider": "codex",
@@ -41,18 +41,19 @@ def codex_row(thread, archived=False):
         "branch": (thread.get("gitInfo") or {}).get("branch"),
         "created": created_at * 1000 if created_at else None,
         "updated": int(thread.get("updatedAt") or 0) * 1000,
-        "nativeArchive": archived, "nativeActive": (thread.get("status") or {}).get("type") == "active",
+        "nativeActive": (thread.get("status") or {}).get("type") == "active",
     }
 
 
 def codex_list():
+    # Threads archived in Codex itself are listed as ordinary sessions.
     for archived in (False, True):
         cursor = None
         while True:
             page = bridge("thread/list", limit=100, archived=archived, cursor=cursor)
             for thread in page["data"]:
                 if not thread.get("ephemeral"):
-                    yield codex_row(thread, archived)
+                    yield codex_row(thread)
             cursor = page.get("nextCursor")
             if cursor is None:
                 break
@@ -71,7 +72,7 @@ def claude_row(session):
         "title": session.custom_title or session.summary or "無題",
         "project": session.cwd or "", "branch": session.git_branch,
         "created": session.created_at, "updated": session.last_modified,
-        "nativeArchive": False, "nativeActive": False,
+        "nativeActive": False,
         # Only sessions without an ordinary first prompt may contain no conversation.
         "emptyCandidate": session.first_prompt is None or session.first_prompt.startswith("/"),
     }

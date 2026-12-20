@@ -4,21 +4,37 @@ const $ = (id) => document.getElementById(id);
 const statusCategories = {
   waiting: {color: "青", label: "処理中"},
   cli: {color: "赤", label: "CUI 対応"},
-  review: {color: "琥珀色", label: "未読"},
-  continue: {color: "オレンジ", label: "要観察"},
-  archive: {color: "緑", label: "アーカイブ"},
-  history: {color: "灰色", label: "履歴のみ"},
+  idle: {color: "琥珀色", label: "入力待ち"},
+  history: {color: "灰色", label: "未起動"},
 };
+// 状態は CUI 上の AI の動きだけで決まる。
 const statusInfo = {
   processing: ["◷", "処理中", "waiting", "AI が応答を作成中、または処理の完了を待っています。"],
   permission: ["🔒", "承認待ち", "cli", "CUI で実行を承認または拒否してください。"],
   awaiting_choice: ["☷", "選択待ち", "cli", "CUI で選択または回答してください。"],
-  unread: ["!", "未読", "review", "新しい返信を確認してください。読んだら「既読にする」を押せます。"],
-  read: ["✓", "既読", "continue", "最新の返信は確認済みです。続きがあるセッションとして様子を見ます。新しい返信が届くと未読になります。"],
-  archived: ["▣", "アーカイブ", "archive", "見返したり、やり取りを再開したりできるように保管しています。状態フィルターの「アーカイブ」で表示を切り替えられます。"],
-  history_only: ["▤", "履歴のみ", "history", "ローカル履歴から確認できるセッションです。対応状況は不明です。"],
-  history_pending: ["▤", "履歴未保存", "history", "CLI でセッションが開かれました。会話履歴が保存されると履歴の操作が使えます。"],
+  idle: ["❯", "入力待ち", "idle", "AI の応答が終わり、CUI で次の指示を待っています。"],
+  history_only: ["▤", "未起動", "history", "CLI で起動していないセッションです。ローカル履歴から確認できます。"],
+  history_pending: ["▤", "履歴未保存", "history", "CUI で開いていないセッションで、会話履歴はまだ保存されていません。保存されると履歴の操作が使えます。"],
 };
+// 未読・既読の印は今は表示しないが、statusInfo と同じ形で再利用できるよう残す。
+const replyMarks = {
+  unread: ["!", "未読", "review", "新しい返信を確認してください。読んだら「既読にする」を押せます。"],
+  read: ["✓", "既読", "continue", "最新の返信は確認済みです。新しい返信が届くと未読になります。"],
+};
+// 「既読にする」は行に表示しないため、アイコンの説明からも外す。
+const hiddenActions = new Set(["read"]);
+// 人が手で付けるラベル。並び順が表示順になる。
+// app.py の SESSION_LABELS と同じキーと順序に揃える（片方だけ変えると、知らないラベルで描画が止まる）。
+const sessionLabels = {
+  delete_planned: ["🗑️", "削除予定", "もう使わないセッションです。整理のときに削除します。"],
+  release_waiting: ["⭐", "リリース待ち", "マージ済みで、デプロイやリリースを待っています。"],
+  reply_waiting: ["💬", "返信待ち", "レビュアーや依頼者など、人からの返事を待っています。"],
+  order_waiting: ["⏳", "順序待ち", "先に片付ける別の作業が終わるまで止めています。"],
+  needs_decision: ["🤔", "要判断", "AI が方針の承認や質問への回答を待っていて、自分が決めないと進みません。"],
+  needs_check: ["🧪", "要動作確認", "実装は済んでいて、自分の手で動作を確かめる必要があります。"],
+  archive: ["📦", "アーカイブ", "作業は終わっていて、見返すために残しています。"],
+};
+const unlabeled = "unlabeled";
 const providers = {
   claude: ["Claude Code", "claude.png"],
   codex: ["Codex", "codex.png"],
@@ -31,17 +47,15 @@ const usageLevels = [
 ];
 const actionInfo = {
   read: ["既読にする", "M5 12l4 4L19 6"],
+  label: ["ラベル", "M3 3h8l10 10-8 8L3 11zM7.5 7.5h.01"],
   rename: ["名前変更", "M15 5l4 4M4 16L16.5 3.5a2 2 0 0 1 3 3L7 19l-4 1 1-4z"],
-  archive: ["アーカイブ", "M4 4h16v4H4zM6 8v12h12V8M10 12h4"],
-  restore: ["復元", "M4 11a8 8 0 1 1 2.3 6M4 5v6h6"],
   delete: ["削除", "M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v5m4-5v5"],
   locked: ["削除ロック中", "M5 10h14v11H5zM8 10V7a4 4 0 0 1 8 0v3M12 14v3"],
 };
 const actionDescriptions = {
   read: "最新の返信を確認済みにします。",
+  label: "セッションにラベルを付けたり外したりします。",
   rename: "セッション名を変更します。",
-  archive: "指定した期間、セッションを整理候補から外します。",
-  restore: "アーカイブから通常の一覧に戻します。",
   delete: "セッションと関連するサブエージェントの履歴を完全に削除します。",
   locked: "Codex がこのセッションまたは関連するサブエージェントを使用中のため削除できません。ロックが解除されると自動で表示が更新されます。",
 };
@@ -193,7 +207,7 @@ function showToast(text) {
 }
 
 function categoryFor(row) {
-  return row.archived ? "archive" : statusInfo[row.status][2];
+  return statusInfo[row.status][2];
 }
 
 function visible(rows) {
@@ -201,17 +215,34 @@ function visible(rows) {
   const providerFilters = $("provider-filters").querySelectorAll("input:checked");
   const enabledProviders = new Set([...providerFilters].map((input) => input.value));
   const enabledStatuses = new Set(statusOptions.filter((input) => input.checked).map((input) => input.value));
+  const enabledLabels = new Set(labelOptions.filter((input) => input.checked).map((input) => input.value));
   const now = Date.now();
   const days = Number($("days").value);
   return rows.filter((row) => {
     if (!enabledProviders.has(row.provider)) return false;
     if (query && ![row.title, row.project, row.branch, row.id].some(
       (value) => value && value.toLocaleLowerCase().includes(query))) return false;
+    // ラベルは選んだもののどれかが付いた行に絞る。何も選んでいなければ絞り込まない。
+    if (enabledLabels.size && !labelKeys(row).some((label) => enabledLabels.has(label))) return false;
     if (cleaningUp) return $("days").validity.valid && days > 0 &&
       row.historyAvailable && !row.active && row.updated > 0 &&
-      row.updated < now - days * day && (!row.archivedUntil || row.archivedUntil <= now);
+      row.updated < now - days * day;
     return enabledStatuses.has(categoryFor(row));
   });
+}
+
+function labelKeys(row) {
+  return row.labels.length ? row.labels : [unlabeled];
+}
+
+// 行ではラベルを絵文字だけで示し、名前と意味はカーソルを合わせたときに出す。
+function sessionLabelChip(label) {
+  const [emoji, name, description] = sessionLabels[label];
+  const chip = node("span", emoji, "session-label");
+  chip.title = `${name}：${description}`;
+  chip.setAttribute("role", "img");
+  chip.setAttribute("aria-label", name);
+  return chip;
 }
 
 function labelBadge(provider, iconOnly = false) {
@@ -413,6 +444,7 @@ function openIconHelp(event) {
   const guide = node("div", undefined, "status-guide icon-guide");
   const list = node("dl");
   for (const [action, [label, shape]] of Object.entries(actionInfo)) {
+    if (hiddenActions.has(action)) continue;
     const term = node("dt");
     const icon = node("span", undefined, action === "locked" ? "icon-action delete-lock" : "icon-action");
     icon.append(lineIcon(shape));
@@ -501,7 +533,6 @@ function timestampLine(label, value) {
 function rowNode(row) {
   const tr = node("tr");
   tr.dataset.key = keyFor(row);
-  const showArchived = row.archived && !cleaningUp;
   if (cleaningUp) {
     const checkCell = node("td", undefined, "select-cell");
     const check = node("input");
@@ -529,7 +560,14 @@ function rowNode(row) {
   // 操作は独立した塊にし、1段目の右端に固定する。
   const group = node("div", undefined, "row-actions");
   top.append(info, group);
-  const title = node("div", row.title, "title");
+  const title = node("div", undefined, "title");
+  // ラベルはタイトルの文字と見分けられるよう、まとめて1つの枠に入れる。
+  if (row.labels.length) {
+    const labels = node("span", undefined, "session-labels");
+    labels.append(...row.labels.map(sessionLabelChip));
+    title.append(labels);
+  }
+  title.append(row.title);
   if (row.conversationEmpty) {
     const badge = node("span", undefined, "conversation-empty");
     badge.append(lineIcon("M4 4h16v12H9l-5 4z", "project-icon"), node("span", "やり取りなし"));
@@ -549,27 +587,12 @@ function rowNode(row) {
     session.append(previews);
   }
   if (cleaningUp) session.append(node("p", `最終更新から ${Math.floor((Date.now() - row.updated) / day)} 日経過`, "project"));
-  if (showArchived && row.archivedUntil) {
-    const deadline = node("p", "保護期限 " + dateFormat.format(row.archivedUntil), "project");
-    const remainingDays = Math.ceil((row.archivedUntil - Date.now()) / day);
-    deadline.append(" ", node("span", remainingDays > 0 ? `あと${remainingDays}日` : "期限切れ", "archive-remaining"));
-    session.append(deadline);
-  }
-  // 4種類の操作を常に同じ位置に並べ、使えない操作は押せない状態で表示する。
+  // 操作を常に同じ位置に並べ、使えない操作は押せない状態で表示する。
   const history = row.historyAvailable;
-  const read = actionButton("read", () => act("read", [row]));
-  if (!history || row.status !== "unread") {
-    read.disabled = true;
-  } else if (!row.replyId || row.replyId.startsWith("event:")) {
-    read.disabled = true;
-    read.title = "返信が履歴に保存されるのを待っています";
-  }
+  const labelAction = actionButton("label", () => openDialog("label", [row]));
+  labelAction.disabled = !history || cleaningUp;
   const rename = actionButton("rename", () => openDialog("rename", [row]));
   rename.disabled = !history || cleaningUp;
-  const organize = showArchived
-    ? actionButton("restore", () => act("restore", [row]))
-    : actionButton("archive", () => openDialog("archive", [row]));
-  organize.disabled = !history || (!showArchived && ["processing", "permission", "awaiting_choice"].includes(row.status));
   let removal;
   if (history && row.deleteLocked) {
     removal = actionButton("locked", openIconHelp);
@@ -579,9 +602,9 @@ function rowNode(row) {
     removal.setAttribute("aria-haspopup", "dialog");
   } else {
     removal = actionButton("delete", () => openDialog("delete", [row]));
-    removal.disabled = !history || row.active || (!showArchived && row.archivedUntil > Date.now());
+    removal.disabled = !history || row.active;
   }
-  group.append(read, rename, organize, removal);
+  group.append(labelAction, rename, removal);
   tr.append(session);
   return tr;
 }
@@ -658,6 +681,9 @@ function render() {
   if (resultCount.textContent !== countLabel) resultCount.textContent = countLabel;
   for (const [category, count] of categoryCounts) {
     count.textContent = snapshot.filter((row) => categoryFor(row) === category).length;
+  }
+  for (const [label, count] of labelCounts) {
+    count.textContent = snapshot.filter((row) => labelKeys(row).includes(label)).length;
   }
   const list = $("sessions");
   const focused = document.activeElement;
@@ -774,38 +800,41 @@ async function refresh(force = false, notify = false) {
 function openDialog(action, rows) {
   cancelSearchShortcut();
   const deleting = action === "delete";
-  const archiving = action === "archive";
-  const confirmedArchiveUntil = deleting && !cleaningUp && rows[0].archived ?
-    rows[0].archivedUntil ?? undefined : undefined;
-  pendingDialog = {action, rows, fromCleanup: archiving && cleaningUp, confirmedArchiveUntil};
-  const archiveBatch = archiving && rows.length > 1;
-  $("dialog-title").textContent = deleting ? "履歴を完全に削除" : archiving ? "セッションをアーカイブ" : "セッション名を変更";
+  const labeling = action === "label";
+  pendingDialog = {action, rows};
+  $("dialog-title").textContent = deleting ? "履歴を完全に削除" : labeling ? "ラベルを編集" : "セッション名を変更";
   $("dialog-message").textContent = deleting ?
-    "選択した履歴と、関連するサブエージェントの履歴を完全に削除します。" :
-    archiveBatch ? `選択した ${rows.length} 件を、指定した期間だけ整理候補から外します。` : rows[0].title;
-  if (confirmedArchiveUntil !== undefined) {
-    $("dialog-message").prepend(`アーカイブの保護期限は ${dateFormat.format(confirmedArchiveUntil)} です。`);
-  }
-  $("dialog-sessions").hidden = !(deleting || archiveBatch);
+    "選択した履歴と、関連するサブエージェントの履歴を完全に削除します。" : rows[0].title;
+  $("dialog-sessions").hidden = !deleting;
   $("dialog-sessions").replaceChildren(...rows.map((row) => node("li", providers[row.provider][0] + " · " + row.title)));
   $("title-label").hidden = action !== "rename";
   $("title-input").value = rows[0].title;
-  $("retention-label").hidden = !archiving;
-  $("retention").value = 30;
-  $("confirm").textContent = deleting ? "完全に削除" : archiving ? "アーカイブ" : "保存";
+  $("label-choices").hidden = !labeling;
+  $("label-choice-list").replaceChildren(...Object.entries(sessionLabels).map(([label, [emoji, name, description]]) => {
+    const choice = node("label", undefined, "label-choice");
+    const input = node("input");
+    input.type = "checkbox";
+    input.value = label;
+    input.checked = rows[0].labels.includes(label);
+    const text = node("span", undefined, "label-choice-text");
+    text.append(node("span", `${emoji} ${name}`, "label-choice-name"), node("span", description, "label-choice-note"));
+    choice.append(input, text);
+    return choice;
+  }));
+  $("confirm").textContent = deleting ? "完全に削除" : "保存";
   $("confirm").className = deleting ? "danger" : "primary";
   $("dialog").showModal();
   if (action === "rename") $("title-input").focus();
-  else if (archiving) $("retention").focus();
+  else if (labeling) $("label-choices").querySelector("input").focus();
   else if (deleting) $("cancel").focus();
 }
 
-async function act(action, rows, value, {fromCleanup = false, confirmedArchiveUntil} = {}) {
+async function act(action, rows, value) {
   try {
     const data = await fetchJson("api/actions", {
       method: "POST", headers: {"Content-Type": "application/json"},
       body: JSON.stringify({action, items: rows.map(({provider, id, updated, replyId}) => (
-        {provider, id, updated, replyId})), value, fromCleanup, confirmedArchiveUntil}),
+        {provider, id, updated, replyId})), value}),
     });
     for (const result of data.results) {
       if (result.ok) selected.delete(keyFor(result));
@@ -815,7 +844,7 @@ async function act(action, rows, value, {fromCleanup = false, confirmedArchiveUn
       }
     }
     if (data.results.every((result) => result.ok)) {
-      const completed = action === "delete" || action === "archive";
+      const completed = action === "delete";
       showToast(completed ? `${rows.length} 件の履歴を${actionInfo[action][0]}しました。` : "更新しました。");
     }
   } catch (error) {
@@ -837,6 +866,20 @@ const statusOptions = Object.entries(statusCategories).map(([category, {label}])
   option.append(input, node("span", label), count);
   statusFilters.append(option);
   categoryCounts.set(category, count);
+  return input;
+});
+
+const labelCounts = new Map();
+const labelOptions = [...Object.entries(sessionLabels), [unlabeled, ["", "ラベルなし"]]].map(([label, [emoji, name]]) => {
+  const option = node("label");
+  const input = node("input");
+  input.type = "checkbox";
+  input.value = label;
+  input.setAttribute("form", "search-filters");
+  const count = node("span", undefined, "label-count");
+  option.append(input, node("span", emoji ? `${emoji} ${name}` : name), count);
+  $("label-filters").append(option);
+  labelCounts.set(label, count);
   return input;
 });
 
@@ -888,6 +931,12 @@ statusFilters.addEventListener("change", (event) => {
     for (const input of statusOptions) input.checked = allStatuses.checked;
   }
   updateAllStatuses();
+  openGroups.clear();
+  render();
+});
+$("label-filters").addEventListener("change", () => {
+  // ほかの絞り込みと同じく、隠れた行の選択を残さない。
+  selected.clear();
   openGroups.clear();
   render();
 });
@@ -1034,12 +1083,12 @@ $("details-dialog").addEventListener("close", () => {
 $("cancel").addEventListener("click", () => $("dialog").close());
 $("dialog-form").addEventListener("submit", (event) => {
   event.preventDefault();
-  const {action, rows, ...options} = pendingDialog;
+  const {action, rows} = pendingDialog;
   const value = action === "rename" ? $("title-input").value.trim() :
-    action === "archive" ? Number($("retention").value) : undefined;
+    action === "label" ? [...$("label-choices").querySelectorAll("input:checked")].map((input) => input.value) : undefined;
   if (action === "rename" && !value) return $("title-input").focus();
   $("dialog").close();
-  act(action, rows, value, options);
+  act(action, rows, value);
 });
 document.addEventListener("visibilitychange", () => {
   if (document.hidden) {

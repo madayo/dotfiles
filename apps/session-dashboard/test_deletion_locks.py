@@ -38,7 +38,7 @@ class DeletionLockTests(unittest.TestCase):
     def test_lock_acquired_after_display_prevents_delete(self):
         dashboard = app.Dashboard()
         item = {"provider": "codex", "id": "root", "updated": 1}
-        dashboard.histories["codex"]["root"] = dict(item, nativeArchive=False, nativeActive=False)
+        dashboard.histories["codex"]["root"] = dict(item, nativeActive=False)
         runtime = {"open": [], "codexChoices": [], "codexDeletionLocks": []}
         self.enterContext(patch.object(app.history, "bridge", return_value=runtime))
         self.enterContext(patch.object(dashboard, "sync"))
@@ -52,4 +52,3 @@ class DeletionLockTests(unittest.TestCase):
         self.assertFalse(row["active"])
         self.assertIn("使用中", dashboard.mutate("delete", [item], None)[0]["error"])
         delete.assert_not_called()
-        self.assertTrue(dashboard.mutate("archive", [item], 7)[0]["ok"])
