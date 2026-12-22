@@ -1,13 +1,16 @@
 """Local web application. Model inference is outside this server's interface."""
+import base64
 from http import HTTPStatus
 import json
 import logging
+import secrets
+import select
 import sqlite3
 import threading
 import time
 from urllib.parse import parse_qs
 
-from . import history, maintenance
+from . import history, maintenance, terminal
 from .events import flush_events
 from .state import ROOT, database
 
@@ -21,6 +24,33 @@ REPLY_SYNC_GRACE_SECONDS = 60
 
 class Conflict(Exception):
     pass
+
+
+class TerminalStreams:
+    """Connections to the bridge, one for each terminal view that is open in a browser."""
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.connections = {}
+
+    def add(self, connection):
+        stream_id = secrets.token_urlsafe(12)
+        with self.lock:
+            self.connections[stream_id] = connection
+        return stream_id
+
+    def remove(self, stream_id):
+        with self.lock:
+            connection = self.connections.pop(stream_id, None)
+        if connection:
+            connection.close()
+
+    def send(self, stream_id, write):
+        with self.lock:
+            connection = self.connections.get(stream_id)
+            if connection is None:
+                raise FileNotFoundError("端末の接続が見つかりません。")
+            write(connection)
 
 
 def error_detail(error):
@@ -167,12 +197,14 @@ class Dashboard:
             choices = set(runtime["codexChoices"])
             deletion_locks = {("codex", uid) for uid in runtime.get("codexDeletionLocks", [])}
             claude_live = {record["sessionId"]: record for record in runtime.get("claudeSessions", [])}
+            terminals = runtime.get("terminals", [])
         except (OSError, ValueError, RuntimeError) as error:
             live_activity_error = error
             opened = {key for key, record in events.items() if record["open"]}
             choices = set()
             claude_live = {}
-        return events, preferences, opened, choices, claude_live, deletion_locks, live_activity_error
+            terminals = []
+        return events, preferences, opened, choices, claude_live, deletion_locks, terminals, live_activity_error
 
     def reply(self, row, event):
         key = (row["provider"], row["id"])
@@ -221,7 +253,8 @@ class Dashboard:
         codex_loaded, codex_loaded_error = self.loaded_codex.snapshot(force)
         with self.lock:
             self.sync(force)
-            events, preferences, opened, choices, claude_live, deletion_locks, _ = self.state()
+            events, preferences, opened, choices, claude_live, deletion_locks, terminals, _ = self.state()
+            terminal_names = {tuple(item["session"]): item["name"] for item in terminals if item["session"]}
             labels = self.labels()
             rows = []
             for provider in PROVIDERS:
@@ -288,12 +321,13 @@ class Dashboard:
                         "deleteLocked": key in deletion_locks,
                         "conversationEmpty": conversation_empty and not (phase or reply_at),
                         "labels": labels.get(key, []),
+                        "terminal": terminal_names.get(key),
                     })
             rows.sort(key=lambda row: row["updated"], reverse=True)
             errors = self.errors.copy()
             if codex_loaded_error:
                 errors["codex-unsaved"] = codex_loaded_error
-            return {"sessions": rows, "errors": errors,
+            return {"sessions": rows, "errors": errors, "terminals": terminals,
                     "syncedAt": int(time.time() * 1000)}
 
     @staticmethod
@@ -346,7 +380,7 @@ class Dashboard:
                 return [{**item, "ok": False, "error": "セッション状態を同期中です。もう一度お試しください。"}
                         for item in items]
             self.sync(force=True)
-            events, _, opened, _, _, deletion_locks, _ = self.state()
+            events, _, opened, _, _, deletion_locks, _, _ = self.state()
             result = []
             for item in items:
                 provider, session_id = item["provider"], item["id"]
@@ -398,6 +432,7 @@ class Application:
     def __init__(self):
         self.dashboard = Dashboard()
         self.rate_limits = RateLimits()
+        self.streams = TerminalStreams()
         threading.Thread(target=maintenance.run, args=(self.dashboard.lock,), daemon=True).start()
 
     def get(self, request, path, query):
@@ -411,6 +446,8 @@ class Application:
             return request.respond(HTTPStatus.OK, rows)
         if path in {"/api/user-message", "/api/user-messages"}:
             return self.user_message(request, params, multiple=path == "/api/user-messages")
+        if path == "/api/terminal/stream":
+            return self.terminal_stream(request, params)
         if path == "/api/rate-limits":
             limits = self.rate_limits.read(params.get("refresh") == ["1"])
             return request.respond(HTTPStatus.OK, limits)
@@ -450,7 +487,88 @@ class Application:
             return request.respond(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": error_detail(error)})
         return request.respond(HTTPStatus.OK, data)
 
+    def terminal_stream(self, request, params):
+        """Send a terminal's output as server-sent events; the keyboard goes through POST /api/terminal."""
+        if request.headers.get("Sec-Fetch-Site") not in (None, "same-origin"):
+            return request.respond(HTTPStatus.FORBIDDEN, {"error": "この操作はローカル画面から実行してください。"})
+        try:
+            name = params.get("name", [""])[0]
+            terminal.provider_of(name)
+            cols, rows = int(params.get("cols", ["80"])[0]), int(params.get("rows", ["24"])[0])
+            connection = history.bridge_stream("term/attach", name=name, cols=cols, rows=rows)
+        except ValueError as error:
+            return request.respond(HTTPStatus.BAD_REQUEST, {"error": error_detail(error)})
+        except (OSError, RuntimeError) as error:
+            return request.respond(HTTPStatus.SERVICE_UNAVAILABLE, {"error": error_detail(error)})
+        stream_id = self.streams.add(connection)
+        try:
+            request.send_response(HTTPStatus.OK)
+            request.send_header("Content-Type", "text/event-stream; charset=utf-8")
+            request.send_header("Cache-Control", "no-store")
+            request.send_header("X-Content-Type-Options", "nosniff")
+            request.end_headers()
+            request.wfile.write(f"event: ready\ndata: {stream_id}\n\n".encode())
+            while True:
+                ready = select.select([connection, request.connection], [], [], 15)[0]
+                if request.connection in ready:
+                    # A GET request has no body, so anything to read here means the browser went away.
+                    break
+                if not ready:
+                    request.wfile.write(b": keep-alive\n\n")
+                    continue
+                data = connection.recv(65536)
+                if not data:
+                    request.wfile.write(b"event: end\ndata: -\n\n")
+                    break
+                request.wfile.write(b"data: " + base64.b64encode(data) + b"\n\n")
+        except OSError:
+            pass
+        finally:
+            self.streams.remove(stream_id)
+
+    def terminal_post(self, request):
+        if request.headers.get("Content-Type") != "application/json":
+            return request.respond(HTTPStatus.FORBIDDEN, {"error": "この操作はローカル画面から実行してください。"})
+        try:
+            length = int(request.headers.get("Content-Length", 0))
+            if not 0 < length <= 131_072:
+                raise ValueError("リクエスト本文は 1〜131072 バイトで指定してください。")
+            payload = json.loads(request.rfile.read(length))
+            action = payload["action"]
+            result = {}
+            if action == "start":
+                provider, resume = payload["provider"], payload.get("resume")
+                if resume is None:
+                    cwd = payload["cwd"]
+                else:
+                    with self.dashboard.lock:
+                        self.dashboard.sync()
+                        cwd = self.dashboard.lookup(provider, resume)["project"]
+                result = history.bridge("term/start", provider=provider, cwd=cwd, resume=resume)
+            elif action == "kill":
+                terminal.provider_of(payload["name"])
+                history.bridge("term/kill", name=payload["name"])
+            elif action == "input":
+                text = payload["data"]
+                if not isinstance(text, str):
+                    raise ValueError("入力が不正です。")
+                self.streams.send(payload["stream"], lambda connection: terminal.send_input(connection, text))
+            elif action == "resize":
+                cols, rows = int(payload["cols"]), int(payload["rows"])
+                self.streams.send(payload["stream"], lambda connection: terminal.send_resize(connection, cols, rows))
+            else:
+                raise ValueError("未対応の端末操作です。")
+        except (ValueError, AttributeError, KeyError, TypeError) as error:
+            return request.respond(HTTPStatus.BAD_REQUEST, {"error": error_detail(error)})
+        except FileNotFoundError as error:
+            return request.respond(HTTPStatus.NOT_FOUND, {"error": error_detail(error)})
+        except (Conflict, OSError, RuntimeError) as error:
+            return request.respond(HTTPStatus.SERVICE_UNAVAILABLE, {"error": error_detail(error)})
+        return request.respond(HTTPStatus.OK, result)
+
     def post(self, request, path):
+        if path == "/api/terminal":
+            return self.terminal_post(request)
         if path != "/api/actions":
             return request.not_found()
         if request.headers.get("Content-Type") != "application/json":

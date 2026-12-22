@@ -9,7 +9,7 @@ Linux / WSL のホストで Docker Compose、Python 3、Codex CLI と Claude Cod
 ```bash
 bin/ai/session-dashboard.sh up     # 共通イメージをビルドして起動。変更後の反映も同じ
 bin/ai/session-dashboard.sh logs   # コンテナのログを表示
-bin/ai/session-dashboard.sh down   # コンテナとホスト側の Codex 接続を停止
+bin/ai/session-dashboard.sh down   # コンテナとホスト側の Codex 接続を停止（端末のセッションは止まらない）
 ```
 
 起動したら、ブラウザでセッションダッシュボードを開きます。`/` のアプリ一覧からも開けます。 [セッションダッシュボード](http://127.0.0.1:42673/session-dashboard/)
@@ -35,14 +35,34 @@ apps/session-dashboard/
 ├── app.py                セッションの API
 ├── history.py            両 CLI のローカル履歴操作
 ├── host.py               ホストで動く Codex App Server への専用ソケットと、起動中セッションの取得
+├── terminal.py           tmux での CLI の起動・終了と、ブラウザの端末への中継
+├── tmux.conf             端末用の tmux の設定
 ├── codex_loaded.py       Codex agents が使う App Server から未保存セッションを取得
 ├── hook.py, events.py    CLI イベントの一時保存と取り込み
 ├── state.py              SQLite の状態
 ├── maintenance.py        自動再取り込みと VACUUM
-└── web/                  HTML、CSS、JavaScript、製品アイコン
+└── web/                  HTML、CSS、JavaScript、製品アイコン、xterm.js（vendor/xterm）
 ```
 
 起動コマンドの入口は `bin/ai/session-dashboard.sh` です。CLI に登録済みのフックは `bin/ai/session-dashboard/hook.py` を経由してアプリ側の処理を呼び出します。 [起動スクリプト](../../bin/ai/session-dashboard.sh) [フックの入口](../../bin/ai/session-dashboard/hook.py)
+
+## ブラウザ内の端末
+
+ダッシュボードから Claude Code と Codex を起動し、一覧の右に出る端末1枚で操作できます。画面は、ホストの専用の tmux サーバー（`tmux -L session-dashboard`）に接続するだけです。CLI は tmux が保持するため、画面を閉じても、ダッシュボードやホスト側の接続を再起動しても、セッションは止まりません。画面を開いたままなら、自動で再接続します。
+
+- 見出し横の「新規起動」で、製品とディレクトリ（絶対パス）を指定して起動します。履歴のあるディレクトリは候補に出ます。
+- 各行の左端の操作アイコンで、動いている端末を開く（端末で開く）か、履歴のセッションを再開（端末で再開）します。再開は、会話を読み込み直すためトークンを使います。CUI で開いている行は押せません。
+- 端末の上の選択で、動いている端末を切り替えます。切り替えても、裏のセッションは動き続けます。「閉じる」は画面との接続だけを外します。「終了」は確認のあとでセッションを終了します。自動では終了しません。
+- 「CLI で開く」は、Windows Terminal などで同じセッションを開くコマンド（`tmux -L session-dashboard attach -t <名前>`）をコピーします。ブラウザで使う間も、Ctrl+B などの tmux のキーは無効にしています。
+- 見出し横に、起動中の端末の数と合計メモリを表示します。入力待ちが2時間以上続いた行には「放置」を付けます。
+- 端末の中では、すべてのキーを CLI に渡します。範囲を選んでいるときの Ctrl+C だけは、コピーになります。マウスは tmux が受け取るため、文字を選ぶときは Shift を押しながらドラッグします。
+
+安全のための前提です。
+
+- 画面から起動できるのは `claude` と `codex` だけで、ディレクトリは存在するものに限ります。操作は、既存の API と同じく、ローカルの URL とこの画面からの要求だけを受け付けます。認証トークンはありません。同じ PC の他のプロセスが `127.0.0.1` のポートに接続できる環境では、CLI を起動・操作される恐れがあります。
+- 端末の CLI は、`up` を実行したシェルの環境（PATH など）で起動します。ディレクトリごとの環境（direnv など）は反映されません。
+- 画面の描画は WebGL を使い、使えない場合は DOM 描画に切り替えます。DOM 描画のスタイルのために、ローカルアプリの CSP に `style-src 'unsafe-inline'` を追加しています。
+- 今、Windows Terminal で動いているセッションは、ダッシュボードの端末には移せません。ダッシュボードで起動したセッションだけが対象です。
 
 ## 操作と動作確認
 

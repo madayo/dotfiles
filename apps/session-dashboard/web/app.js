@@ -45,6 +45,8 @@ const usageLevels = [
   {id: "high", min: 80, color: "赤"},
 ];
 const actionInfo = {
+  terminal: ["端末で開く", "M4 5h16v14H4zM8 10l3 2-3 2M13 15h3"],
+  resume: ["端末で再開", "M7 4l13 8-13 8z"],
   read: ["既読にする", "M5 12l4 4L19 6"],
   label: ["ラベル", "M3 3h8l10 10-8 8L3 11zM7.5 7.5h.01"],
   rename: ["名前変更", "M15 5l4 4M4 16L16.5 3.5a2 2 0 0 1 3 3L7 19l-4 1 1-4z"],
@@ -52,6 +54,8 @@ const actionInfo = {
   locked: ["削除ロック中", "M5 10h14v11H5zM8 10V7a4 4 0 0 1 8 0v3M12 14v3"],
 };
 const actionDescriptions = {
+  terminal: "このセッションを動かしている端末を、右の画面に表示します。",
+  resume: "履歴のセッションを、端末で再開します。会話を読み込み直すため、トークンを使います。",
   read: "最新の返信を確認済みにします。",
   label: "セッションにラベルを付けたり外したりします。",
   rename: "セッション名を変更します。",
@@ -83,6 +87,10 @@ let loading = false;
 let detailsRequest;
 let detailsRow;
 let detailsTrigger;
+const staleIdleMs = 2 * hour;
+let terminals = [];
+let terminalView = null;
+const launchCwdStorageKey = "session-dashboard:launch-cwd";
 const messagePreviews = new Map();
 const openErrors = new Map();
 const openGroups = new Set();
@@ -549,6 +557,11 @@ function rowNode(row) {
   const top = node("div", undefined, "row-top");
   const info = node("div", undefined, "row-info");
   info.append(labelBadge(row.provider, true), stateBadge(row.status));
+  if (row.status === "idle" && row.updated > 0 && Date.now() - row.updated >= staleIdleMs) {
+    const stale = node("span", "放置", "session-stale");
+    stale.title = "入力待ちが2時間以上続いています。";
+    info.append(stale);
+  }
   if (row.created) {
     const elapsed = Math.max(0, calendarDay(new Date()) - calendarDay(new Date(row.created)));
     info.append(node("span", `${elapsed}日経過`, "session-elapsed"));
@@ -601,7 +614,12 @@ function rowNode(row) {
     removal = actionButton("delete", () => openDialog("delete", [row]));
     removal.disabled = !history || row.active;
   }
-  group.append(labelAction, rename, removal);
+  const terminalAction = row.terminal ?
+    actionButton("terminal", () => openTerminal(row.terminal)) :
+    actionButton("resume", () => startTerminal({provider: row.provider, resume: row.id}));
+  terminalAction.disabled = cleaningUp || (!row.terminal && (!history || row.active));
+  if (terminalAction.disabled && !cleaningUp) terminalAction.title = "端末で開いているセッションだけ、ここから表示できます。";
+  group.append(terminalAction, labelAction, rename, removal);
   tr.append(session);
   return tr;
 }
@@ -777,6 +795,8 @@ async function refresh(force = false, notify = false) {
   try {
     const data = await fetchJson("api/sessions" + (force ? "?refresh=1" : ""));
     snapshot = data.sessions;
+    terminals = data.terminals ?? [];
+    renderTerminals();
     const openKeys = new Set(snapshot.map(keyFor));
     for (const key of messagePreviews.keys()) {
       if (notify || !openKeys.has(key)) messagePreviews.delete(key);
@@ -993,6 +1013,8 @@ scrollTopButton.addEventListener("blur", () => { if (document.hasFocus()) update
 window.addEventListener("scroll", updateScrollTopButton, {passive: true});
 updateScrollTopButton();
 document.addEventListener("keydown", (event) => {
+  // The terminal passes every key to the CLI, including Escape and `;`.
+  if (event.target instanceof Element && event.target.closest("#terminal-panel")) return;
   if (event.repeat) return;
   if (event.defaultPrevented || event.isComposing || event.key === "Process" ||
       event.ctrlKey || event.altKey || event.shiftKey || event.metaKey ||
@@ -1129,6 +1151,236 @@ try {
 } catch {
   // Grouping starts off when browser storage is unavailable.
 }
+
+// ---- 端末 ----
+function formatMemory(kib) {
+  const mib = kib / 1024;
+  return mib >= 1024 ? `${(mib / 1024).toFixed(1)} GB` : `${Math.round(mib)} MB`;
+}
+
+function terminalTitle(item) {
+  const row = item.session && snapshot.find((candidate) => candidate.provider === item.session[0] && candidate.id === item.session[1]);
+  const folder = item.cwd.split("/").filter(Boolean).pop() || item.cwd;
+  return `${providers[item.provider][0]} · ${row?.title ?? folder}`;
+}
+
+function setTerminalStatus(text) {
+  $("terminal-status").textContent = text;
+}
+
+function renderTerminals() {
+  const total = terminals.reduce((sum, item) => sum + item.memoryKb, 0);
+  $("terminal-summary").textContent = terminals.length ?
+    `端末 ${terminals.length} 件 · 合計 ${formatMemory(total)}` : "";
+  const view = terminalView;
+  const select = $("terminal-select");
+  const options = terminals.map((item) => [item.name, terminalTitle(item)]);
+  if (view && !terminals.some((item) => item.name === view.name)) options.unshift([view.name, "（終了）"]);
+  const signature = JSON.stringify(options);
+  if (select.dataset.signature !== signature) {
+    select.dataset.signature = signature;
+    select.replaceChildren(...options.map(([name, label]) => {
+      const option = node("option", label);
+      option.value = name;
+      return option;
+    }));
+  }
+  if (view) {
+    select.value = view.name;
+    // 起動した直後は、更新前の一覧に載っていないことがある。2回続けて載っていないときだけ終了とみなす。
+    view.missing = terminals.some((item) => item.name === view.name) ? 0 : view.missing + 1;
+    if (view.missing >= 2 && !view.ended) endTerminalView(view);
+  }
+}
+
+function base64ToBytes(text) {
+  const binary = atob(text);
+  const bytes = new Uint8Array(binary.length);
+  for (let index = 0; index < binary.length; index++) bytes[index] = binary.charCodeAt(index);
+  return bytes;
+}
+
+function postTerminal(view, body) {
+  const stream = view.streamId;
+  if (!stream) return;
+  // 順序を保つため、1つずつ送る。
+  view.sending = view.sending.then(() => fetchJson("api/terminal", {
+    method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({...body, stream}),
+  })).catch(() => {
+    if (!view.ended) setTerminalStatus("送信できません");
+  });
+}
+
+function connectTerminal(view) {
+  clearTimeout(view.retry);
+  const query = new URLSearchParams({name: view.name, cols: view.term.cols, rows: view.term.rows});
+  const source = new EventSource("api/terminal/stream?" + query);
+  view.source = source;
+  setTerminalStatus(view.connected ? "再接続中…" : "接続中…");
+  source.addEventListener("ready", (event) => {
+    view.streamId = event.data;
+    view.connected = true;
+    view.term.reset();
+    setTerminalStatus("接続済み");
+    postTerminal(view, {action: "resize", cols: view.term.cols, rows: view.term.rows});
+    view.term.focus();
+  });
+  source.onmessage = (event) => view.term.write(base64ToBytes(event.data));
+  source.addEventListener("end", () => {
+    source.close();
+    endTerminalView(view);
+    refresh(true);
+  });
+  source.onerror = () => {
+    source.close();
+    view.streamId = null;
+    if (view.ended) return;
+    setTerminalStatus("再接続中…");
+    view.retry = setTimeout(() => connectTerminal(view), 2000);
+  };
+}
+
+function endTerminalView(view) {
+  view.ended = true;
+  clearTimeout(view.retry);
+  view.source?.close();
+  view.streamId = null;
+  setTerminalStatus("端末は終了しました");
+}
+
+function closeTerminalView() {
+  const view = terminalView;
+  if (!view) return;
+  terminalView = null;
+  view.ended = true;
+  clearTimeout(view.retry);
+  view.source?.close();
+  view.observer.disconnect();
+  view.term.dispose();
+  $("terminal-screen").replaceChildren();
+  $("terminal-panel").hidden = true;
+  $("workspace").classList.remove("terminal-open");
+  document.body.classList.remove("terminal-open");
+  $("terminal-select").dataset.signature = "";
+}
+
+function openTerminal(name) {
+  if (terminalView?.name === name) {
+    terminalView.term.focus();
+    return;
+  }
+  closeTerminalView();
+  $("terminal-panel").hidden = false;
+  $("workspace").classList.add("terminal-open");
+  document.body.classList.add("terminal-open");
+  const term = new Terminal({
+    cursorBlink: true, fontSize: 14, scrollback: 0, allowProposedApi: true,
+    fontFamily: '"Cascadia Mono", "Noto Sans Mono CJK JP", ui-monospace, monospace',
+    theme: {background: "#0b1220", foreground: "#e6eaf5"},
+  });
+  const fit = new FitAddon.FitAddon();
+  term.loadAddon(fit);
+  term.open($("terminal-screen"));
+  try {
+    const webgl = new WebglAddon.WebglAddon();
+    webgl.onContextLoss(() => webgl.dispose());
+    term.loadAddon(webgl);
+  } catch {
+    // WebGL が使えないときは、既定の描画のまま使う。
+  }
+  fit.fit();
+  const view = {name, term, fit, source: null, streamId: null, sending: Promise.resolve(), ended: false, connected: false, missing: 0};
+  terminalView = view;
+  view.observer = new ResizeObserver(() => fit.fit());
+  view.observer.observe($("terminal-screen"));
+  term.onData((data) => {
+    for (let start = 0; start < data.length; start += 16384) postTerminal(view, {action: "input", data: data.slice(start, start + 16384)});
+  });
+  term.onResize(({cols, rows}) => postTerminal(view, {action: "resize", cols, rows}));
+  term.attachCustomKeyEventHandler((event) => {
+    // 範囲を選んでいるときの Ctrl+C は、CLI へ送らずにコピーする。
+    if (event.type === "keydown" && event.ctrlKey && !event.shiftKey && !event.altKey &&
+        event.key.toLowerCase() === "c" && term.hasSelection()) {
+      navigator.clipboard.writeText(term.getSelection()).catch(() => {});
+      return false;
+    }
+    return true;
+  });
+  renderTerminals();
+  connectTerminal(view);
+}
+
+async function startTerminal(body) {
+  try {
+    const data = await fetchJson("api/terminal", {
+      method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({action: "start", ...body}),
+    });
+    await refresh(true);
+    openTerminal(data.name);
+  } catch (error) {
+    showError("端末の起動", error.message, true);
+  }
+}
+
+function openLaunchDialog() {
+  cancelSearchShortcut();
+  const folders = [...new Set(snapshot.map((row) => row.project).filter(Boolean))].slice(0, 30);
+  $("launch-folders").replaceChildren(...folders.map((folder) => {
+    const option = node("option");
+    option.value = folder;
+    return option;
+  }));
+  let saved = null;
+  try {
+    saved = localStorage.getItem(launchCwdStorageKey);
+  } catch {
+    // 保存先が使えないときは、一覧の先頭のフォルダを使う。
+  }
+  $("launch-cwd").value = saved || folders[0] || "";
+  $("launch-dialog").showModal();
+  $("launch-cwd").select();
+}
+
+$("terminal-new").addEventListener("click", openLaunchDialog);
+$("launch-cancel").addEventListener("click", () => $("launch-dialog").close());
+$("launch-form").addEventListener("submit", (event) => {
+  event.preventDefault();
+  const provider = $("launch-form").elements["launch-provider"].value;
+  const cwd = $("launch-cwd").value.trim();
+  if (!cwd) return;
+  try {
+    localStorage.setItem(launchCwdStorageKey, cwd);
+  } catch {
+    // 保存できなくても起動はできる。
+  }
+  $("launch-dialog").close();
+  startTerminal({provider, cwd});
+});
+$("terminal-select").addEventListener("change", (event) => openTerminal(event.target.value));
+$("terminal-detach").addEventListener("click", closeTerminalView);
+$("terminal-cli").addEventListener("click", async () => {
+  if (!terminalView) return;
+  try {
+    await navigator.clipboard.writeText(`tmux -L session-dashboard attach -t ${terminalView.name}`);
+    showToast("コマンドをコピーしました。");
+  } catch (error) {
+    showError("コマンドのコピー", error.message, true);
+  }
+});
+$("terminal-kill").addEventListener("click", async () => {
+  const view = terminalView;
+  if (!view || !confirm("このセッションを終了します。実行中の処理も止まり、再開するときは会話を読み込み直します。よろしいですか？")) return;
+  try {
+    await fetchJson("api/terminal", {
+      method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({action: "kill", name: view.name}),
+    });
+    if (terminalView === view) closeTerminalView();
+    showToast("セッションを終了しました。");
+  } catch (error) {
+    showError("セッションの終了", error.message, true);
+  }
+  await refresh(true);
+});
 refresh(true);
 renderRateLimits();
 refreshRateLimits();

@@ -4,7 +4,11 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>セッションダッシュボード</title>
+  <link rel="stylesheet" href="vendor/xterm/xterm.css">
   <link rel="stylesheet" href="app.css">
+  <script src="vendor/xterm/xterm.js" defer></script>
+  <script src="vendor/xterm/addon-fit.js" defer></script>
+  <script src="vendor/xterm/addon-webgl.js" defer></script>
   <script src="app.js" defer></script>
 </head>
 <body>
@@ -15,10 +19,13 @@
       <button type="button" id="refresh">今すぐ更新</button>
     </div>
   </header>
+  <div id="workspace" class="workspace">
   <main>
     <div class="heading">
       <h1 id="heading">セッション一覧</h1>
       <div class="heading-actions">
+        <span id="terminal-summary" class="terminal-summary" role="status"></span>
+        <button type="button" id="terminal-new" class="primary">新規起動</button>
         <button type="button" id="status-help" aria-label="状態の説明" aria-haspopup="dialog">状態 <span class="info-mark" aria-hidden="true">ⓘ</span></button>
         <button type="button" id="icon-help" aria-label="アイコンの説明" aria-haspopup="dialog">アイコン <span class="info-mark" aria-hidden="true">ⓘ</span></button>
         <button type="button" id="usage-help" aria-label="使用率の色の説明" aria-haspopup="dialog">使用率の色 <span class="info-mark" aria-hidden="true">ⓘ</span></button>
@@ -86,6 +93,17 @@
       <p id="empty" class="empty">読み込み中…</p>
     </section>
   </main>
+  <aside id="terminal-panel" class="terminal-panel" aria-label="端末" hidden>
+    <div class="terminal-bar">
+      <select id="terminal-select" aria-label="端末を選ぶ"></select>
+      <span id="terminal-status" class="terminal-status" role="status"></span>
+      <button type="button" id="terminal-cli" title="Windows Terminal で同じセッションを開くコマンドをコピーします。">CLI で開く</button>
+      <button type="button" id="terminal-detach" title="画面との接続だけを外します。セッションは動き続けます。">閉じる</button>
+      <button type="button" id="terminal-kill" class="danger" title="セッションを終了します。">終了</button>
+    </div>
+    <div id="terminal-screen" class="terminal-screen"></div>
+  </aside>
+  </div>
   <dialog id="dialog" aria-labelledby="dialog-title">
     <form id="dialog-form">
       <h2 id="dialog-title"></h2>
@@ -96,6 +114,24 @@
       <div class="dialog-actions">
         <button type="button" id="cancel">キャンセル</button>
         <button type="submit" class="primary" id="confirm">保存</button>
+      </div>
+    </form>
+  </dialog>
+  <dialog id="launch-dialog" aria-labelledby="launch-title">
+    <form id="launch-form">
+      <h2 id="launch-title">新規起動</h2>
+      <fieldset class="launch-providers">
+        <legend class="visually-hidden">製品</legend>
+        <label><input type="radio" name="launch-provider" value="claude" checked>Claude Code</label>
+        <label><input type="radio" name="launch-provider" value="codex">Codex</label>
+      </fieldset>
+      <label>ディレクトリ（絶対パス）
+        <input type="text" id="launch-cwd" list="launch-folders" required autocomplete="off" spellcheck="false">
+        <datalist id="launch-folders"></datalist>
+      </label>
+      <div class="dialog-actions">
+        <button type="button" id="launch-cancel">キャンセル</button>
+        <button type="submit" class="primary" id="launch-confirm">起動</button>
       </div>
     </form>
   </dialog>

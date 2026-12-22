@@ -14,6 +14,7 @@ import threading
 import time
 
 from codex_loaded import deletion_locks, loaded_threads
+import terminal
 from state import ROOT, cli_process, database, start_time
 
 SOCKET = ROOT / "codex.sock"
@@ -144,12 +145,14 @@ def activity(launcher=None):
             "SELECT 1 FROM activity WHERE provider='codex' AND id=? AND open=0", (launcher_thread,)
         ).fetchone():
             launcher_thread = None
-    opened = {
-        (row["provider"], row["id"]) for row in rows
-        if row["pid"] is None or (
-            row["process_start"] is not None and start_time(row["pid"]) == row["process_start"]
-        )
-    }
+    opened = set()
+    candidates = []
+    for row in rows:
+        if row["pid"] is None:
+            opened.add((row["provider"], row["id"]))
+        elif row["process_start"] is not None and start_time(row["pid"]) == row["process_start"]:
+            opened.add((row["provider"], row["id"]))
+            candidates.append((row["provider"], row["id"], row["pid"], row["changed"]))
     # Claude publishes a process registry, including sessions opened before
     # the dashboard hooks were installed.
     claude_config = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")
@@ -163,6 +166,7 @@ def activity(launcher=None):
             if (started and record.get("procStart") in (None, started)
                     and Path(f"/proc/{pid}/comm").read_text().strip() == "claude"):
                 opened.add(("claude", record["sessionId"]))
+                candidates.append(("claude", record["sessionId"], pid, terminal.REGISTRY_RANK))
                 # Background sessions are managed separately and are not shown before their history exists.
                 if record.get("kind", "interactive") == "interactive":
                     # The conversation file appears only after the first saved entry.
@@ -178,8 +182,12 @@ def activity(launcher=None):
         session_id for session_id, path in rollouts.items()
         if ("codex", session_id) in opened and pending_choice(path)
     ]
+    try:
+        terminals = terminal.terminals(candidates)
+    except (OSError, subprocess.SubprocessError):
+        terminals = []
     return {"open": list(opened), "codexChoices": choices, "claudeSessions": claude_sessions,
-            "codexDeletionLocks": sorted(deletion_locks())}
+            "codexDeletionLocks": sorted(deletion_locks()), "terminals": terminals}
 
 
 def codex_rate_limits(client):
@@ -199,6 +207,12 @@ class Handler(socketserver.StreamRequestHandler):
         try:
             request = json.loads(self.rfile.readline(64 * 1024))
             method = request["method"]
+            if method == "term/attach":
+                params = request["params"]
+                # The connection now carries the terminal's bytes, so it stays open until either side closes.
+                self.connection.settimeout(None)
+                terminal.relay(self.connection, params["name"], params["cols"], params["rows"])
+                return
             if method == "local/ping":
                 result = True
             elif method == "local/capabilities":
@@ -211,6 +225,12 @@ class Handler(socketserver.StreamRequestHandler):
                 result = loaded_threads()
             elif method == "local/rate-limits":
                 result = codex_rate_limits(self.server.usage_codex)
+            elif method == "term/start":
+                params = request["params"]
+                result = {"name": terminal.start(params["provider"], params["cwd"], params.get("resume"))}
+            elif method == "term/kill":
+                terminal.kill(request["params"]["name"])
+                result = True
             elif method in METHODS:
                 params = request["params"]
                 if not isinstance(params, dict):
@@ -219,7 +239,7 @@ class Handler(socketserver.StreamRequestHandler):
             else:
                 raise ValueError("Unsupported method")
             response = {"result": result}
-        except (OSError, ValueError, RuntimeError, KeyError, EOFError) as error:
+        except (OSError, ValueError, RuntimeError, KeyError, EOFError, subprocess.SubprocessError) as error:
             response = {"error": str(error)}
         with contextlib.suppress(OSError):
             self.wfile.write(json.dumps(response).encode() + b"\n")
@@ -233,7 +253,7 @@ def source_version():
     directory = Path(__file__).resolve().parent
     return {
         name: sha256((directory / name).read_bytes()).hexdigest()
-        for name in ("host.py", "state.py", "codex_loaded.py")
+        for name in ("host.py", "state.py", "codex_loaded.py", "terminal.py", "tmux.conf")
     }
 
 

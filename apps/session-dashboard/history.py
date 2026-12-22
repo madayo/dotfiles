@@ -32,6 +32,29 @@ def bridge(method, **params):
     return reply["result"]
 
 
+def bridge_stream(method, **params):
+    """Open a connection to the bridge that keeps carrying bytes after the reply."""
+    connection = socket.socket(socket.AF_UNIX)
+    try:
+        connection.settimeout(30)
+        connection.connect(str(ROOT / "codex.sock"))
+        connection.sendall(json.dumps({"method": method, "params": params}).encode() + b"\n")
+        line = b""
+        while not line.endswith(b"\n"):
+            chunk = connection.recv(1)
+            if not chunk:
+                raise RuntimeError("端末に接続できません。")
+            line += chunk
+        reply = json.loads(line)
+        if "error" in reply:
+            raise RuntimeError(reply["error"])
+        connection.settimeout(None)
+        return connection
+    except BaseException:
+        connection.close()
+        raise
+
+
 def codex_row(thread):
     created_at = thread.get("createdAt")
     return {
