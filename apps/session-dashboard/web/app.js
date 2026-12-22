@@ -34,7 +34,6 @@ const sessionLabels = {
   needs_check: ["🧪", "要動作確認", "実装は済んでいて、自分の手で動作を確かめる必要があります。"],
   archive: ["📦", "アーカイブ", "作業は終わっていて、見返すために残しています。"],
 };
-const unlabeled = "unlabeled";
 const providers = {
   claude: ["Claude Code", "claude.png"],
   codex: ["Codex", "codex.png"],
@@ -222,17 +221,15 @@ function visible(rows) {
     if (!enabledProviders.has(row.provider)) return false;
     if (query && ![row.title, row.project, row.branch, row.id].some(
       (value) => value && value.toLocaleLowerCase().includes(query))) return false;
-    // ラベルは選んだもののどれかが付いた行に絞る。何も選んでいなければ絞り込まない。
-    if (enabledLabels.size && !labelKeys(row).some((label) => enabledLabels.has(label))) return false;
+    // ラベルは選んだもののどれかが付いた行に絞る。何も選ばなければ 0 件になる。
+    // ラベルのない行は、全ラベルにチェックがあるときだけ表示する。
+    if (row.labels.length ? !row.labels.some((label) => enabledLabels.has(label))
+      : enabledLabels.size < labelOptions.length) return false;
     if (cleaningUp) return $("days").validity.valid && days > 0 &&
       row.historyAvailable && !row.active && row.updated > 0 &&
       row.updated < now - days * day;
     return enabledStatuses.has(categoryFor(row));
   });
-}
-
-function labelKeys(row) {
-  return row.labels.length ? row.labels : [unlabeled];
 }
 
 // 行ではラベルを絵文字だけで示し、名前と意味はカーソルを合わせたときに出す。
@@ -683,7 +680,7 @@ function render() {
     count.textContent = snapshot.filter((row) => categoryFor(row) === category).length;
   }
   for (const [label, count] of labelCounts) {
-    count.textContent = snapshot.filter((row) => labelKeys(row).includes(label)).length;
+    count.textContent = snapshot.filter((row) => row.labels.includes(label)).length;
   }
   const list = $("sessions");
   const focused = document.activeElement;
@@ -870,14 +867,15 @@ const statusOptions = Object.entries(statusCategories).map(([category, {label}])
 });
 
 const labelCounts = new Map();
-const labelOptions = [...Object.entries(sessionLabels), [unlabeled, ["", "ラベルなし"]]].map(([label, [emoji, name]]) => {
+const labelOptions = Object.entries(sessionLabels).map(([label, [emoji, name]]) => {
   const option = node("label");
   const input = node("input");
   input.type = "checkbox";
   input.value = label;
+  input.defaultChecked = true;
   input.setAttribute("form", "search-filters");
   const count = node("span", undefined, "label-count");
-  option.append(input, node("span", emoji ? `${emoji} ${name}` : name), count);
+  option.append(input, node("span", `${emoji} ${name}`), count);
   $("label-filters").append(option);
   labelCounts.set(label, count);
   return input;
@@ -934,12 +932,21 @@ statusFilters.addEventListener("change", (event) => {
   openGroups.clear();
   render();
 });
-$("label-filters").addEventListener("change", () => {
+function labelFiltersChanged() {
   // ほかの絞り込みと同じく、隠れた行の選択を残さない。
   selected.clear();
   openGroups.clear();
   render();
-});
+}
+
+function setAllLabels(checked) {
+  for (const input of labelOptions) input.checked = checked;
+  labelFiltersChanged();
+}
+
+$("label-filters").addEventListener("change", labelFiltersChanged);
+$("labels-select-all").addEventListener("click", () => setAllLabels(true));
+$("labels-clear").addEventListener("click", () => setAllLabels(false));
 statusFilters.addEventListener("keydown", (event) => {
   const input = event.target;
   if (!(input instanceof HTMLInputElement) || event.defaultPrevented || event.isComposing ||
@@ -1011,9 +1018,11 @@ document.addEventListener("keydown", (event) => {
   if (searchShortcutTimeout !== undefined) {
     cancelSearchShortcut();
     const key = event.key.toLowerCase();
-    if (key === "f" || key === "r") event.preventDefault();
+    if (key === "f" || key === "r" || key === "a" || key === "c") event.preventDefault();
     if (key === "f") $("search").focus();
     if (key === "r") resetFilters();
+    if (key === "a") setAllLabels(true);
+    if (key === "c") setAllLabels(false);
     return;
   }
   if (event.key !== ";") {
@@ -1028,7 +1037,7 @@ document.addEventListener("keydown", (event) => {
   }
   firstSemicolonAt = undefined;
   document.body.setAttribute("data-shortcut-pending", "");
-  $("search-shortcut-status").textContent = "ショートカット入力待ち（F / R）";
+  $("search-shortcut-status").textContent = "ショートカット入力待ち（F / R / A / C）";
   searchShortcutTimeout = setTimeout(cancelSearchShortcut, shortcutWaitMs);
 });
 document.addEventListener("compositionstart", cancelSearchShortcut);
