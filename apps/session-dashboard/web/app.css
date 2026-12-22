@@ -204,6 +204,8 @@ tr:hover td{background:#f9faff}
   border:1px solid var(--line);border-radius:999px;background:var(--panel);
   font-size:.8125rem;white-space:nowrap;cursor:pointer
 }
+.label-bulk{position:relative;display:inline-flex}
+.label-bulk button{min-height:0;padding:.2rem .6rem;border-radius:999px;font-size:.8125rem;font-weight:400}
 .label-filters label:has(input:checked){border-color:#c8d2f5;background:#e9eefe;color:#294093}
 .label-count{color:var(--muted);font-size:.75rem;font-variant-numeric:tabular-nums}
 .label-count::before{content:"("}
