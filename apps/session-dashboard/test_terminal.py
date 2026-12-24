@@ -5,12 +5,20 @@ import io
 import json
 import os
 from pathlib import Path
+import shutil
+import socket
+import stat
 import struct
+import subprocess
 import tempfile
 import termios
+import threading
+import time
 import unittest
 import unittest.mock
 from unittest.mock import patch
+
+from server import Handler
 
 from . import app, state, terminal
 
@@ -43,13 +51,173 @@ class StartValidationTests(unittest.TestCase):
     def test_resume_command_differs_by_product(self):
         with tempfile.TemporaryDirectory() as directory, \
                 patch.object(terminal.shutil, "which", return_value="/bin/cli"), \
+                patch.object(terminal, "sync_environment"), \
                 patch.object(terminal, "tmux") as tmux:
             tmux.return_value.returncode = 0
             terminal.start("claude", directory, "abc-123")
             terminal.start("codex", directory, "abc-123")
             terminal.start("claude", directory)
-        commands = [list(call.args[call.args.index("--") + 1:]) for call in tmux.call_args_list]
+        commands = [list(call.args[call.args.index("--") + 1:]) for call in tmux.call_args_list if "--" in call.args]
         self.assertEqual(commands, [["claude", "--resume", "abc-123"], ["codex", "resume", "abc-123"], ["claude"]])
+
+    def test_a_resumed_terminal_remembers_which_session_it_runs(self):
+        with tempfile.TemporaryDirectory() as directory, \
+                patch.object(terminal.shutil, "which", return_value="/bin/cli"), \
+                patch.object(terminal, "sync_environment"), \
+                patch.object(terminal, "tmux") as tmux:
+            tmux.return_value.returncode = 0
+            name = terminal.start("claude", directory, "abc-123")
+            terminal.start("claude", directory)
+        remembered = [call.args for call in tmux.call_args_list if "@resume" in call.args]
+        self.assertEqual(remembered, [("set-option", "-t", f"={name}:", "@resume", "abc-123")])
+
+    def test_directory_is_the_clients_not_a_tmux_format(self):
+        with tempfile.TemporaryDirectory() as directory, \
+                patch.object(terminal.shutil, "which", return_value="/bin/cli"), \
+                patch.object(terminal, "sync_environment"), \
+                patch.object(terminal, "tmux") as tmux:
+            tmux.return_value.returncode = 0
+            terminal.start("claude", directory)
+        self.assertNotIn("-c", tmux.call_args.args)
+        self.assertEqual(tmux.call_args.kwargs["cwd"], directory)
+
+
+class ListTests(unittest.TestCase):
+    def result(self, returncode, stderr="", stdout=""):
+        return unittest.mock.Mock(returncode=returncode, stderr=stderr, stdout=stdout)
+
+    def test_no_server_means_no_terminals_but_other_failures_are_not_hidden(self):
+        with patch.object(terminal.shutil, "which", return_value="/bin/tmux"):
+            for message in ("no server running on /tmp/tmux-1000/session-dashboard", "error connecting to /tmp/x (No such file or directory)"):
+                with patch.object(terminal, "tmux", return_value=self.result(1, message)):
+                    self.assertEqual(terminal.terminals(), [])
+            with patch.object(terminal, "tmux", return_value=self.result(1, "protocol version mismatch")), \
+                    self.assertRaises(RuntimeError):
+                terminal.terminals()
+
+    def test_a_machine_without_tmux_has_no_terminals(self):
+        with patch.object(terminal.shutil, "which", return_value=None):
+            self.assertEqual(terminal.terminals(), [])
+
+    def test_starting_without_tmux_says_so(self):
+        with patch.object(terminal.subprocess, "run", side_effect=FileNotFoundError), \
+                self.assertRaisesRegex(RuntimeError, "tmux"):
+            terminal.tmux("list-sessions")
+
+
+class EnvironmentTests(unittest.TestCase):
+    def test_dashboard_and_launcher_settings_stay_out_of_terminals(self):
+        environment = {"PATH": "/bin", "PYTHONPATH": "/app", "PYTHONDONTWRITEBYTECODE": "1", "CLAUDECODE": "1",
+                       "CLAUDE_CODE_ENTRYPOINT": "cli", "CODEX_THREAD_ID": "t", "CLAUDE_CONFIG_DIR": "/c",
+                       "SESSION_DASHBOARD_STATE_DIR": "/s"}
+        with patch.dict(os.environ, environment, clear=True):
+            self.assertEqual(terminal.clean_env(),
+                             {"PATH": "/bin", "CLAUDE_CONFIG_DIR": "/c", "SESSION_DASHBOARD_STATE_DIR": "/s"})
+
+
+@unittest.skipUnless(shutil.which("tmux") and shutil.which("setsid"), "tmux is not installed")
+class RealTmuxTests(unittest.TestCase):
+    """Run the real tmux against a throwaway server, with a fake CLI that shows its environment and echoes input."""
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        fake = self.root / "bin"
+        fake.mkdir()
+        cli = fake / "claude"
+        cli.write_text('#!/bin/bash\nenv > "$FAKE_ENV_OUT"\n[ -n "$FAKE_FAIL" ] && { echo "boom"; exit "$FAKE_FAIL"; }\nexec cat\n')
+        cli.chmod(cli.stat().st_mode | stat.S_IXUSR)
+        self.enterContext(patch.object(terminal, "SERVER", f"sd-test-{os.getpid()}"))
+        self.enterContext(patch.dict(os.environ, {
+            "PATH": f"{fake}:{os.environ['PATH']}", "FAKE_ENV_OUT": str(self.root / "env.txt"),
+            "PYTHONPATH": "/dashboard", "CLAUDECODE": "1", "TEST_MARKER": str(self.root / "marker"),
+        }))
+        self.addCleanup(lambda: terminal.tmux("kill-server"))
+
+    def wait_for(self, condition, timeout=5):
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            if condition():
+                return True
+            time.sleep(0.05)
+        return False
+
+    def test_a_path_with_tmux_formats_is_used_as_it_is(self):
+        # A tmux format in the path would run this command, which creates the marker file.
+        marker = self.root / "marker"
+        work = self.root / "work#(touch $TEST_MARKER)#P"
+        work.mkdir()
+        name = terminal.start("claude", str(work))
+        self.assertTrue(self.wait_for(lambda: terminal.terminals()))
+        pane = terminal.tmux("list-panes", "-a", "-F", "#{pane_pid}").stdout.split()[0]
+        self.assertEqual(os.readlink(f"/proc/{pane}/cwd"), str(work))
+        self.assertFalse(marker.exists())
+        self.assertTrue(terminal.exists(name))
+
+    def test_the_cli_does_not_see_the_dashboards_environment(self):
+        terminal.start("claude", str(self.root))
+        self.assertTrue(self.wait_for((self.root / "env.txt").exists))
+        self.assertTrue(self.wait_for(lambda: "FAKE_ENV_OUT" in (self.root / "env.txt").read_text()))
+        shown = (self.root / "env.txt").read_text()
+        self.assertNotIn("PYTHONPATH", shown)
+        self.assertNotIn("CLAUDECODE", shown)
+
+    def test_a_server_started_with_an_older_environment_gives_new_sessions_the_current_one(self):
+        # A tmux server that the dashboard (or a CLI) started earlier keeps the environment it began with.
+        subprocess.run(["tmux", "-L", terminal.SERVER, "-f", "/dev/null", "new-session", "-d", "-s", "old", "sleep", "60"],
+                       check=True, env=os.environ.copy())
+        self.assertIn("PYTHONPATH=/dashboard", terminal.tmux("show-environment", "-g").stdout)
+        with patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": "/new-config"}):
+            terminal.start("claude", str(self.root))
+            self.assertTrue(self.wait_for(lambda: "FAKE_ENV_OUT" in ((self.root / "env.txt").read_text() if (self.root / "env.txt").exists() else "")))
+        shown = (self.root / "env.txt").read_text()
+        self.assertNotIn("PYTHONPATH", shown)
+        self.assertNotIn("CLAUDECODE", shown)
+        self.assertIn("CLAUDE_CONFIG_DIR=/new-config", shown)
+
+    def test_a_path_with_tabs_and_newlines_does_not_hide_the_terminal(self):
+        work = self.root / "a\tb\nc"
+        work.mkdir()
+        name = terminal.start("claude", str(work))
+        self.assertTrue(self.wait_for(lambda: terminal.terminals()))
+        (item,) = terminal.terminals()
+        self.assertEqual((item["name"], item["cwd"], item["exited"]), (name, str(work), None))
+
+    def test_a_cli_that_fails_stays_visible_until_it_is_ended(self):
+        with patch.dict(os.environ, {"FAKE_FAIL": "3"}):
+            name = terminal.start("claude", str(self.root), "abc-123")
+        self.assertTrue(self.wait_for(lambda: any(item["exited"] is not None for item in terminal.terminals())))
+        (item,) = terminal.terminals()
+        self.assertEqual((item["name"], item["exited"], item["memoryKb"], item["resume"]), (name, 3, 0, "abc-123"))
+        self.assertTrue(terminal.exists(name))
+        terminal.kill(name)
+        self.assertEqual(terminal.terminals(), [])
+
+    def test_a_resumed_terminal_reports_the_session_it_was_started_for(self):
+        terminal.start("claude", str(self.root), "abc-123")
+        self.assertTrue(self.wait_for(lambda: terminal.terminals()))
+        self.assertEqual(terminal.terminals()[0]["resume"], "abc-123")
+
+    def test_input_reaches_the_cli_and_detaching_leaves_it_running(self):
+        name = terminal.start("claude", str(self.root))
+        dashboard, bridge = socket.socketpair()
+        self.addCleanup(dashboard.close)
+        self.addCleanup(bridge.close)
+        worker = threading.Thread(target=terminal.relay, args=(bridge, name, 80, 24), daemon=True)
+        worker.start()
+        dashboard.settimeout(5)
+        self.assertEqual(dashboard.recv(100), b'{"result": true}\n')
+        terminal.send_input(dashboard, "hello-from-test\n")
+        received = b""
+        while b"hello-from-test" not in received:
+            received += dashboard.recv(65536)
+        dashboard.close()
+        worker.join(5)
+        self.assertFalse(worker.is_alive())
+        self.assertTrue(terminal.exists(name))
+        terminal.kill(name)
+        self.assertFalse(terminal.exists(name))
 
 
 class SessionMatchTests(unittest.TestCase):
@@ -127,6 +295,11 @@ class DashboardTerminalTests(unittest.TestCase):
         del self.runtime["terminals"]
         self.assertEqual(self.dashboard.rows()["terminals"], [])
 
+    def test_an_unknown_terminal_list_is_not_reported_as_empty(self):
+        self.runtime["terminals"] = None
+        self.assertIsNone(self.dashboard.rows()["terminals"])
+        self.assertIsNone(self.dashboard.rows()["sessions"][0]["terminal"])
+
 
 class StreamRegistryTests(unittest.TestCase):
     def test_unknown_streams_are_reported_and_removed_ones_closed(self):
@@ -147,11 +320,32 @@ class StreamRegistryTests(unittest.TestCase):
             streams.send(stream_id, sent.append)
         streams.remove(stream_id)
 
+    def test_a_failed_send_drops_the_connection_so_a_partial_frame_is_never_continued(self):
+        streams = app.TerminalStreams()
+        closed = []
+
+        class Connection:
+            def close(self):
+                closed.append(True)
+
+        stream_id = streams.add(Connection())
+
+        def timeout(connection):
+            raise TimeoutError
+
+        with self.assertRaises(TimeoutError):
+            streams.send(stream_id, timeout)
+        self.assertEqual(closed, [True])
+        with self.assertRaises(FileNotFoundError):
+            streams.send(stream_id, lambda connection: None)
+
 
 class FakeRequest:
-    def __init__(self, payload, content_type="application/json"):
+    def __init__(self, payload, content_type="application/json", cookie=None):
         body = json.dumps(payload).encode()
         self.headers = {"Content-Type": content_type, "Content-Length": str(len(body))}
+        if cookie:
+            self.headers["Cookie"] = cookie
         self.rfile = io.BytesIO(body)
         self.responses = []
 
@@ -163,8 +357,13 @@ class TerminalPostTests(unittest.TestCase):
     def setUp(self):
         self.application = app.Application.__new__(app.Application)
         self.application.dashboard = unittest.mock.MagicMock()
+        self.application.dashboard.lookup.return_value = {"project": "/work/app", "nativeActive": False}
+        self.application.dashboard.state.return_value = ({}, {}, set(), set(), {}, set(), [], None)
         self.application.streams = app.TerminalStreams()
+        self.application.resuming = {}
+        self.application.resuming_lock = threading.Lock()
         self.bridge = self.enterContext(patch.object(app.history, "bridge", return_value={"name": "sd-claude-0123abcd"}))
+        self.authorized = self.enterContext(patch.object(app, "terminal_authorized", return_value=True))
 
     def post(self, payload, **options):
         request = FakeRequest(payload, **options)
@@ -172,11 +371,41 @@ class TerminalPostTests(unittest.TestCase):
         return request.responses[0]
 
     def test_resume_starts_in_the_sessions_own_directory(self):
-        self.application.dashboard.lookup.return_value = {"project": "/work/app"}
         status, data = self.post({"action": "start", "provider": "claude", "resume": "abc-1", "cwd": "/etc"})
         self.assertEqual((status, data), (HTTPStatus.OK, {"name": "sd-claude-0123abcd"}))
         self.application.dashboard.lookup.assert_called_once_with("claude", "abc-1")
         self.bridge.assert_called_once_with("term/start", provider="claude", cwd="/work/app", resume="abc-1")
+
+    def test_a_session_that_is_open_or_starting_is_not_resumed_again(self):
+        self.application.dashboard.state.return_value = ({}, {}, {("claude", "abc-1")}, set(), {}, set(), [], None)
+        self.assertEqual(self.post({"action": "start", "provider": "claude", "resume": "abc-1"})[0],
+                         HTTPStatus.SERVICE_UNAVAILABLE)
+        self.application.dashboard.state.return_value = ({}, {}, set(), set(), {}, set(), [], None)
+        self.application.dashboard.lookup.return_value = {"project": "/work/app", "nativeActive": True}
+        self.assertEqual(self.post({"action": "start", "provider": "claude", "resume": "abc-1"})[0],
+                         HTTPStatus.SERVICE_UNAVAILABLE)
+        self.application.dashboard.lookup.return_value = {"project": "/work/app", "nativeActive": False}
+        self.assertEqual(self.post({"action": "start", "provider": "claude", "resume": "abc-1"})[0], HTTPStatus.OK)
+        # The first one is still starting: a double click must not start a second CLI.
+        self.assertEqual(self.post({"action": "start", "provider": "claude", "resume": "abc-1"})[0],
+                         HTTPStatus.SERVICE_UNAVAILABLE)
+        self.assertEqual(self.bridge.call_count, 1)
+
+    def test_a_session_already_running_in_a_terminal_is_not_resumed_again(self):
+        running = {"name": "sd-claude-0123abcd", "provider": "claude", "resume": "abc-1"}
+        self.application.dashboard.state.return_value = ({}, {}, set(), set(), {}, set(), [running], None)
+        self.assertEqual(self.post({"action": "start", "provider": "claude", "resume": "abc-1"})[0],
+                         HTTPStatus.SERVICE_UNAVAILABLE)
+        self.assertEqual(self.post({"action": "start", "provider": "codex", "resume": "abc-1"})[0], HTTPStatus.OK)
+        self.assertEqual(self.bridge.call_count, 1)
+
+    def test_a_failed_start_can_be_tried_again(self):
+        self.bridge.side_effect = RuntimeError("no tmux")
+        self.assertEqual(self.post({"action": "start", "provider": "claude", "resume": "abc-1"})[0],
+                         HTTPStatus.SERVICE_UNAVAILABLE)
+        self.bridge.side_effect = None
+        self.bridge.return_value = {"name": "sd-claude-0123abcd"}
+        self.assertEqual(self.post({"action": "start", "provider": "claude", "resume": "abc-1"})[0], HTTPStatus.OK)
 
     def test_new_session_uses_the_requested_directory(self):
         status, _ = self.post({"action": "start", "provider": "codex", "cwd": "/work/app"})
@@ -191,6 +420,87 @@ class TerminalPostTests(unittest.TestCase):
         self.assertEqual(self.post({"action": "input", "stream": "s", "data": 5})[0], HTTPStatus.BAD_REQUEST)
         self.assertEqual(self.post({"action": "input", "stream": "missing", "data": "x"})[0], HTTPStatus.NOT_FOUND)
         self.bridge.assert_not_called()
+
+    def test_without_the_token_cookie_nothing_runs(self):
+        self.authorized.return_value = False
+        status, data = self.post({"action": "start", "provider": "claude", "cwd": "/work/app"})
+        self.assertEqual(status, HTTPStatus.UNAUTHORIZED)
+        self.assertIn("トークン", data["error"])
+        self.bridge.assert_not_called()
+
+
+class TokenTests(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        self.enterContext(patch.object(app.dashboard_state, "ROOT", self.root))
+
+    def request(self, cookie=None):
+        return FakeRequest({}, cookie=cookie)
+
+    def test_there_is_no_access_without_a_token_file(self):
+        self.assertFalse(app.terminal_authorized(self.request(f"{app.TOKEN_COOKIE}=x")))
+        (self.root / app.TOKEN_FILE).write_text("\n")
+        self.assertFalse(app.terminal_authorized(self.request(f"{app.TOKEN_COOKIE}=")))
+
+    def test_only_the_cookie_with_the_right_token_is_accepted(self):
+        (self.root / app.TOKEN_FILE).write_text("secret-token\n")
+        self.assertTrue(app.terminal_authorized(self.request(f"a=b; {app.TOKEN_COOKIE}=secret-token")))
+        for cookie in (None, "", "a=b", f"{app.TOKEN_COOKIE}=secret-token2", f"{app.TOKEN_COOKIE}=Secret-Token", "\x00=\x01;;="):
+            with self.subTest(cookie=cookie):
+                self.assertFalse(app.terminal_authorized(self.request(cookie)))
+
+    def test_cookies_of_other_local_servers_do_not_lock_the_dashboard_out(self):
+        (self.root / app.TOKEN_FILE).write_text("secret-token\n")
+        for others in ("x=a b", "a[b]=1", "=1", "Path=/", 'x={"a":1}', "expires=Wed, 01 Jan 2031 00:00:00 GMT", "x"):
+            for cookie in (f"{others}; {app.TOKEN_COOKIE}=secret-token", f"{app.TOKEN_COOKIE}=secret-token; {others}"):
+                with self.subTest(cookie=cookie):
+                    self.assertTrue(app.terminal_authorized(self.request(cookie)))
+
+    def test_login_sets_a_strict_http_only_cookie_and_redirects(self):
+        (self.root / app.TOKEN_FILE).write_text("secret-token\n")
+        application = app.Application.__new__(app.Application)
+
+        class Request:
+            def __init__(self):
+                self.sent = []
+
+            def send_response(self, status):
+                self.sent.append(("status", status))
+
+            def send_header(self, name, value):
+                self.sent.append((name, value))
+
+            def end_headers(self):
+                self.sent.append(("end", None))
+
+            def respond(self, status, data):
+                self.sent.append(("respond", status))
+
+        wrong = Request()
+        application.terminal_login(wrong, {"token": ["nope"]})
+        self.assertEqual(wrong.sent, [("respond", HTTPStatus.FORBIDDEN)])
+        right = Request()
+        application.terminal_login(right, {"token": ["secret-token"]})
+        sent = dict(right.sent)
+        self.assertEqual(sent["status"], HTTPStatus.SEE_OTHER)
+        self.assertEqual(sent["Location"], "/session-dashboard/")
+        for part in (f"{app.TOKEN_COOKIE}=secret-token", "HttpOnly", "SameSite=Strict", "Path=/session-dashboard/"):
+            self.assertIn(part, sent["Set-Cookie"])
+
+
+class ContentSecurityPolicyTests(unittest.TestCase):
+    def policy(self, path, apps):
+        handler = unittest.mock.Mock(path=path, server=unittest.mock.Mock(apps=apps))
+        return Handler.content_security_policy(handler)
+
+    def test_only_an_app_that_asks_for_it_may_use_inline_styles(self):
+        apps = {"session-dashboard": (None, app.Application.__new__(app.Application)), "other": (None, object())}
+        self.assertIn("style-src 'self' 'unsafe-inline'", self.policy("/session-dashboard/app.css", apps))
+        self.assertNotIn("unsafe-inline", self.policy("/other/", apps))
+        self.assertNotIn("unsafe-inline", self.policy("/", apps))
+        self.assertNotIn("unsafe-inline", self.policy("/missing/x", apps))
 
 
 if __name__ == "__main__":

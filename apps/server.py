@@ -40,9 +40,18 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(data)))
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
-        self.send_header("Content-Security-Policy", "default-src 'self'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; form-action 'self'")
+        self.send_header("Content-Security-Policy", self.content_security_policy())
         self.end_headers()
         self.wfile.write(data)
+
+    def content_security_policy(self):
+        policy = "default-src 'self'; frame-ancestors 'none'; form-action 'self'"
+        slug = urlsplit(self.path).path.removeprefix("/").partition("/")[0]
+        entry = self.server.apps.get(slug)
+        # Only an app that asks for it may use inline styles (a script is still not allowed to run).
+        if entry and getattr(entry[1], "inline_styles", False):
+            policy = policy.replace("default-src 'self';", "default-src 'self'; style-src 'self' 'unsafe-inline';")
+        return policy
 
     def not_found(self):
         return self.respond(HTTPStatus.NOT_FOUND, {"error": "見つかりません。"})

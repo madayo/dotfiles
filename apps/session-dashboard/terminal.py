@@ -19,13 +19,51 @@ FRAME_HEADER = struct.Struct(">cI")
 MAX_FRAME = 65536
 # Candidates from the live registries outrank hook records, which can be stale.
 REGISTRY_RANK = 1 << 62
+# The dashboard's own settings and the launching CLI's markers must not leak into the terminals.
+HIDDEN_ENV = {"PYTHONPATH", "PYTHONDONTWRITEBYTECODE", "CLAUDECODE", "CODEX_THREAD_ID"}
+HIDDEN_ENV_PREFIXES = ("CLAUDE_CODE_",)
+NO_SERVER = ("no server running", "error connecting to")
+ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+# tmux sets these itself, or they describe the launcher's shell rather than the terminal.
+KEEP_ENV = {"PWD", "OLDPWD", "TERM", "TMUX", "TMUX_PANE", "SHLVL", "_"}
 
 
-def tmux(*args):
-    return subprocess.run(
-        ["tmux", "-L", SERVER, "-f", str(CONFIG), *args],
-        capture_output=True, text=True, timeout=10,
-    )
+def clean_env():
+    return {
+        key: value for key, value in os.environ.items()
+        if key not in HIDDEN_ENV and not key.startswith(HIDDEN_ENV_PREFIXES)
+    }
+
+
+def tmux(*args, cwd=None):
+    try:
+        return subprocess.run(
+            ["tmux", "-u", "-L", SERVER, "-f", str(CONFIG), *args],
+            capture_output=True, text=True, encoding="utf-8", errors="replace",
+            timeout=10, cwd=cwd, env=clean_env(),
+        )
+    except FileNotFoundError:
+        raise RuntimeError("tmux が見つかりません。") from None
+
+
+def sync_environment():
+    """Make the next session start from this process's clean environment, not from the one the tmux server began with.
+
+    A new session copies the server's global environment, and only the variables named in `update-environment`
+    are then refreshed from the client that starts it. Naming every variable, including the ones the server
+    still carries from an earlier launch, makes stale values vanish and current ones apply.
+    """
+    names = {name for name in clean_env() if ENV_NAME.fullmatch(name)}
+    shown = tmux("show-environment", "-g")
+    if shown.returncode == 0:
+        for line in shown.stdout.splitlines():
+            name = line.lstrip("-").split("=", 1)[0]
+            if ENV_NAME.fullmatch(name):
+                names.add(name)
+    names -= KEEP_ENV
+    # A server that has not started yet reads tmux.conf, and its first session is the one that starts it.
+    tmux("set-option", "-g", "update-environment", " ".join(sorted(names)),
+         ";", "set-option", "-g", "remain-on-exit", "failed")
 
 
 def provider_of(name):
@@ -74,15 +112,25 @@ def match_session(provider, tree, candidates):
 
 
 def terminals(candidates=()):
-    """List the dashboard's terminals with their memory use and, when known, the session they run."""
-    result = tmux("list-panes", "-a", "-F", "#{session_name}\t#{pane_pid}\t#{pane_current_path}\t#{session_created}")
-    if result.returncode != 0:
+    """List the dashboard's terminals with their memory use and, when known, the session they run.
+
+    No tmux server, or no tmux at all, means no terminals. Any other failure raises, so that a caller
+    can tell it apart from an empty list.
+    """
+    if shutil.which("tmux") is None:
         return []
+    # A path can hold tabs and newlines, so the format leaves it out and it is read from /proc instead.
+    result = tmux("list-panes", "-a", "-F",
+                  "#{session_name}\t#{pane_pid}\t#{session_created}\t#{pane_dead}\t#{pane_dead_status}\t#{@resume}")
+    if result.returncode != 0:
+        if any(message in result.stderr for message in NO_SERVER):
+            return []
+        raise RuntimeError(result.stderr.strip() or "tmux の一覧を取得できません。")
     table = None
     listed, seen = [], set()
     for line in result.stdout.splitlines():
         try:
-            name, pid, cwd, created = line.split("\t")
+            name, pid, created, dead, status, resume = line.split("\t")
             provider = provider_of(name)
             pid, created = int(pid), int(created)
         except ValueError:
@@ -91,12 +139,20 @@ def terminals(candidates=()):
             continue
         seen.add(name)
         table = table or process_table()
-        tree = process_tree(pid, table)
+        # A pane whose command failed stays on screen with its output, until the user ends it.
+        exited = dead == "1"
+        tree = set() if exited else process_tree(pid, table)
         session_id = match_session(provider, tree, candidates)
+        try:
+            cwd = os.readlink(f"/proc/{pid}/cwd") if not exited else ""
+        except OSError:
+            cwd = ""
         listed.append({
             "name": name, "provider": provider, "cwd": cwd, "created": created * 1000,
             "memoryKb": sum(table[member][1] for member in tree if member in table),
             "session": [provider, session_id] if session_id else None,
+            "resume": resume or None,
+            "exited": int(status) if exited and status.lstrip("-").isdigit() else (0 if exited else None),
         })
     return sorted(listed, key=lambda item: item["created"])
 
@@ -114,10 +170,21 @@ def start(provider, cwd, resume=None):
     if shutil.which(provider) is None:
         raise RuntimeError(f"{provider} コマンドが見つかりません。")
     name = f"sd-{provider}-{secrets.token_hex(4)}"
-    result = tmux("new-session", "-d", "-s", name, "-c", cwd, "-x", "200", "-y", "50", "--", *command)
+    sync_environment()
+    # `-c` would expand tmux formats such as `#(command)` in the path, so the directory is the client's own.
+    result = tmux("new-session", "-d", "-s", name, "-x", "200", "-y", "50", "--", *command, cwd=cwd)
     if result.returncode != 0:
         raise RuntimeError(result.stderr.strip() or "tmux を起動できません。")
+    if resume is not None:
+        # The dashboard refuses to resume this session again while the terminal lives. If the command already
+        # failed and the session is gone, there is nothing left to guard.
+        tmux("set-option", "-t", f"={name}:", "@resume", resume)
     return name
+
+
+def exists(name):
+    provider_of(name)
+    return tmux("has-session", "-t", f"={name}").returncode == 0
 
 
 def kill(name):
@@ -156,8 +223,7 @@ def apply_frames(buffer, master):
 
 def relay(connection, name, cols, rows):
     """Attach a tmux client to a pseudo terminal and pass bytes both ways until either side closes."""
-    provider_of(name)
-    if tmux("has-session", "-t", f"={name}").returncode != 0:
+    if not exists(name):
         raise RuntimeError("端末が見つかりません。")
     master, slave = os.openpty()
     try:
@@ -166,31 +232,38 @@ def relay(connection, name, cols, rows):
         process = subprocess.Popen(
             ["setsid", "-c", "tmux", "-L", SERVER, "-f", str(CONFIG), "-u", "attach-session", "-t", f"={name}"],
             stdin=slave, stdout=slave, stderr=slave, close_fds=True,
-            env={**os.environ, "TERM": "xterm-256color"},
+            env={**clean_env(), "TERM": "xterm-256color"},
         )
+    except BaseException:
+        os.close(master)
+        raise
     finally:
         os.close(slave)
     try:
         connection.sendall(b'{"result": true}\n')
-        buffer = b""
-        with selectors.DefaultSelector() as selector:
-            selector.register(master, selectors.EVENT_READ, "terminal")
-            selector.register(connection, selectors.EVENT_READ, "dashboard")
-            while True:
-                for key, _ in selector.select():
-                    if key.data == "terminal":
-                        try:
-                            data = os.read(master, 65536)
-                        except OSError:
-                            return
-                        if not data:
-                            return
-                        connection.sendall(data)
-                    else:
-                        chunk = connection.recv(65536)
-                        if not chunk:
-                            return
-                        buffer = apply_frames(buffer + chunk, master)
+        try:
+            buffer = b""
+            with selectors.DefaultSelector() as selector:
+                selector.register(master, selectors.EVENT_READ, "terminal")
+                selector.register(connection, selectors.EVENT_READ, "dashboard")
+                while True:
+                    for key, _ in selector.select():
+                        if key.data == "terminal":
+                            try:
+                                data = os.read(master, 65536)
+                            except OSError:
+                                return
+                            if not data:
+                                return
+                            connection.sendall(data)
+                        else:
+                            chunk = connection.recv(65536)
+                            if not chunk:
+                                return
+                            buffer = apply_frames(buffer + chunk, master)
+        except (OSError, ValueError):
+            # The reply has gone out, so the stream carries terminal bytes only and an error just ends it.
+            return
     finally:
         os.close(master)
         # Detaching leaves the session running in the tmux server.

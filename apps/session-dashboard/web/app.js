@@ -90,6 +90,8 @@ let detailsTrigger;
 const staleIdleMs = 2 * hour;
 let terminals = [];
 let terminalView = null;
+let terminalAuthorized = true;
+let terminalStarting = false;
 const launchCwdStorageKey = "session-dashboard:launch-cwd";
 const messagePreviews = new Map();
 const openErrors = new Map();
@@ -617,8 +619,11 @@ function rowNode(row) {
   const terminalAction = row.terminal ?
     actionButton("terminal", () => openTerminal(row.terminal)) :
     actionButton("resume", () => startTerminal({provider: row.provider, resume: row.id}));
-  terminalAction.disabled = cleaningUp || (!row.terminal && (!history || row.active));
-  if (terminalAction.disabled && !cleaningUp) terminalAction.title = "端末で開いているセッションだけ、ここから表示できます。";
+  terminalAction.disabled = cleaningUp || !terminalAuthorized || (!row.terminal && (!history || row.active));
+  if (terminalAction.disabled && !cleaningUp) {
+    terminalAction.title = terminalAuthorized ?
+      "端末で開いているセッションだけ、ここから表示できます。" : "端末を使うには、up が表示するトークン付きの URL を開いてください。";
+  }
   group.append(terminalAction, labelAction, rename, removal);
   tr.append(session);
   return tr;
@@ -793,10 +798,18 @@ async function refresh(force = false, notify = false) {
   loading = true;
   $("refresh").setAttribute("aria-disabled", "true");
   try {
+    // 端末の一覧は、要求のたびにサーバーが取り直す。この時計（ブラウザ）だけで、画面を開いたあとの要求かを判断する。
+    const requestedAt = Date.now();
     const data = await fetchJson("api/sessions" + (force ? "?refresh=1" : ""));
     snapshot = data.sessions;
-    terminals = data.terminals ?? [];
-    renderTerminals();
+    terminalAuthorized = data.terminalAuthorized !== false;
+    // 一覧を取得できなかったとき（null）は、端末が0件になったとは扱わない。
+    if (Array.isArray(data.terminals)) {
+      terminals = data.terminals;
+      renderTerminals(requestedAt);
+    } else {
+      renderTerminals();
+    }
     const openKeys = new Set(snapshot.map(keyFor));
     for (const key of messagePreviews.keys()) {
       if (notify || !openKeys.has(key)) messagePreviews.delete(key);
@@ -1122,6 +1135,7 @@ $("dialog-form").addEventListener("submit", (event) => {
   act(action, rows, value);
 });
 document.addEventListener("visibilitychange", () => {
+  setTerminalPaused(document.hidden);
   if (document.hidden) {
     cancelSearchShortcut();
     return;
@@ -1159,6 +1173,7 @@ function formatMemory(kib) {
 }
 
 function terminalTitle(item) {
+  if (item.exited != null) return `${providers[item.provider][0]} · （終了済み・コード ${item.exited}）`;
   const row = item.session && snapshot.find((candidate) => candidate.provider === item.session[0] && candidate.id === item.session[1]);
   const folder = item.cwd.split("/").filter(Boolean).pop() || item.cwd;
   return `${providers[item.provider][0]} · ${row?.title ?? folder}`;
@@ -1168,10 +1183,13 @@ function setTerminalStatus(text) {
   $("terminal-status").textContent = text;
 }
 
-function renderTerminals() {
+// observedAt は、一覧を要求した時刻（ブラウザの時計）。渡さなければ、端末が消えたかどうかは数えない。
+function renderTerminals(observedAt) {
   const total = terminals.reduce((sum, item) => sum + item.memoryKb, 0);
-  $("terminal-summary").textContent = terminals.length ?
-    `端末 ${terminals.length} 件 · 合計 ${formatMemory(total)}` : "";
+  $("terminal-new").disabled = !terminalAuthorized;
+  $("terminal-summary").textContent = !terminalAuthorized ?
+    "端末を使うには、up が表示するトークン付きの URL を開いてください" :
+    terminals.length ? `端末 ${terminals.length} 件 · 合計 ${formatMemory(total)}` : "";
   const view = terminalView;
   const select = $("terminal-select");
   const options = terminals.map((item) => [item.name, terminalTitle(item)]);
@@ -1185,11 +1203,18 @@ function renderTerminals() {
       return option;
     }));
   }
+  $("terminal-kill").disabled = !view || view.ended;
   if (view) {
     select.value = view.name;
-    // 起動した直後は、更新前の一覧に載っていないことがある。2回続けて載っていないときだけ終了とみなす。
-    view.missing = terminals.some((item) => item.name === view.name) ? 0 : view.missing + 1;
+    // 起動した直後は、更新前の一覧に載っていないことがある。画面を開いたあとに取得した一覧で、
+    // 2回続けて載っていないときだけ終了とみなす。
+    if (terminals.some((item) => item.name === view.name)) view.missing = 0;
+    else if (observedAt > view.openedAt) view.missing += 1;
     if (view.missing >= 2 && !view.ended) endTerminalView(view);
+    const current = terminals.find((item) => item.name === view.name);
+    if (current?.exited != null && !view.ended && !view.paused) {
+      setTerminalStatus(`CLI が終了しました（コード ${current.exited}）。出力を確認して「終了」を押してください`);
+    }
   }
 }
 
@@ -1201,14 +1226,31 @@ function base64ToBytes(text) {
 }
 
 function postTerminal(view, body) {
-  const stream = view.streamId;
-  if (!stream) return;
-  // 順序を保つため、1つずつ送る。
-  view.sending = view.sending.then(() => fetchJson("api/terminal", {
-    method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({...body, stream}),
-  })).catch(() => {
+  if (!view.streamId) return;
+  // 順序を保つため、1つずつ送る。接続し直した場合に備えて、送る直前の stream を使う。
+  view.sending = view.sending.then(() => {
+    if (!view.streamId) return;
+    return fetchJson("api/terminal", {
+      method: "POST", headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({...body, stream: view.streamId}),
+    });
+  }).catch(() => {
     if (!view.ended) setTerminalStatus("送信できません");
   });
+}
+
+// UTF-16 のサロゲートペアを分けないように、入力を区切る。
+function inputChunks(text, size = 16384) {
+  const chunks = [];
+  let start = 0;
+  while (start < text.length) {
+    let end = Math.min(start + size, text.length);
+    const last = text.charCodeAt(end - 1);
+    if (end < text.length && last >= 0xD800 && last <= 0xDBFF) end -= 1;
+    chunks.push(text.slice(start, end));
+    start = end;
+  }
+  return chunks;
 }
 
 function connectTerminal(view) {
@@ -1234,10 +1276,21 @@ function connectTerminal(view) {
   source.onerror = () => {
     source.close();
     view.streamId = null;
-    if (view.ended) return;
+    if (view.ended || view.paused) return;
     setTerminalStatus("再接続中…");
-    view.retry = setTimeout(() => connectTerminal(view), 2000);
+    view.retry = setTimeout(() => retryTerminal(view), 2000);
   };
+}
+
+function retryTerminal(view) {
+  if (view.ended || view.paused) return;
+  if (!terminalAuthorized) {
+    // トークンが変わったときは、接続を繰り返さずに、ログインし直すのを待つ。
+    setTerminalStatus("ログインが必要です（up が表示する URL を開いてください）");
+    view.retry = setTimeout(() => retryTerminal(view), 2000);
+    return;
+  }
+  connectTerminal(view);
 }
 
 function endTerminalView(view) {
@@ -1245,6 +1298,7 @@ function endTerminalView(view) {
   clearTimeout(view.retry);
   view.source?.close();
   view.streamId = null;
+  $("terminal-kill").disabled = true;
   setTerminalStatus("端末は終了しました");
 }
 
@@ -1253,6 +1307,7 @@ function closeTerminalView() {
   if (!view) return;
   terminalView = null;
   view.ended = true;
+  view.streamId = null;
   clearTimeout(view.retry);
   view.source?.close();
   view.observer.disconnect();
@@ -1264,8 +1319,25 @@ function closeTerminalView() {
   $("terminal-select").dataset.signature = "";
 }
 
+// 見えないタブでは、接続を閉じる。ブラウザが同じホストへ開ける接続の数には上限があるため。
+function setTerminalPaused(paused) {
+  const view = terminalView;
+  if (!view || view.ended) return;
+  if (paused) {
+    view.paused = true;
+    clearTimeout(view.retry);
+    view.source?.close();
+    view.source = null;
+    view.streamId = null;
+    setTerminalStatus("一時停止中（このタブが見えるときに再接続します）");
+  } else if (view.paused) {
+    view.paused = false;
+    connectTerminal(view);
+  }
+}
+
 function openTerminal(name) {
-  if (terminalView?.name === name) {
+  if (terminalView?.name === name && !terminalView.ended) {
     terminalView.term.focus();
     return;
   }
@@ -1289,12 +1361,12 @@ function openTerminal(name) {
     // WebGL が使えないときは、既定の描画のまま使う。
   }
   fit.fit();
-  const view = {name, term, fit, source: null, streamId: null, sending: Promise.resolve(), ended: false, connected: false, missing: 0};
+  const view = {name, term, fit, source: null, streamId: null, sending: Promise.resolve(), ended: false, connected: false, missing: 0, openedAt: Date.now()};
   terminalView = view;
   view.observer = new ResizeObserver(() => fit.fit());
   view.observer.observe($("terminal-screen"));
   term.onData((data) => {
-    for (let start = 0; start < data.length; start += 16384) postTerminal(view, {action: "input", data: data.slice(start, start + 16384)});
+    for (const chunk of inputChunks(data)) postTerminal(view, {action: "input", data: chunk});
   });
   term.onResize(({cols, rows}) => postTerminal(view, {action: "resize", cols, rows}));
   term.attachCustomKeyEventHandler((event) => {
@@ -1307,10 +1379,18 @@ function openTerminal(name) {
     return true;
   });
   renderTerminals();
-  connectTerminal(view);
+  if (document.hidden) {
+    // 起動の待ち時間の間にタブが隠れたときは、見えるようになるまで接続しない。
+    view.paused = true;
+    setTerminalStatus("一時停止中（このタブが見えるときに再接続します）");
+  } else {
+    connectTerminal(view);
+  }
 }
 
 async function startTerminal(body) {
+  if (terminalStarting) return;
+  terminalStarting = true;
   try {
     const data = await fetchJson("api/terminal", {
       method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({action: "start", ...body}),
@@ -1319,6 +1399,8 @@ async function startTerminal(body) {
     openTerminal(data.name);
   } catch (error) {
     showError("端末の起動", error.message, true);
+  } finally {
+    terminalStarting = false;
   }
 }
 

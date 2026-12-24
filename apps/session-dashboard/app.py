@@ -1,6 +1,8 @@
 """Local web application. Model inference is outside this server's interface."""
 import base64
 from http import HTTPStatus
+from http.cookies import CookieError, SimpleCookie
+import hmac
 import json
 import logging
 import secrets
@@ -10,7 +12,7 @@ import threading
 import time
 from urllib.parse import parse_qs
 
-from . import history, maintenance, terminal
+from . import history, maintenance, state as dashboard_state, terminal
 from .events import flush_events
 from .state import ROOT, database
 
@@ -20,10 +22,54 @@ SESSION_ACTIONS = {"read", "rename", "delete", "label"}
 SESSION_LABELS = ("delete_planned", "release_waiting", "reply_waiting", "order_waiting", "needs_decision", "needs_check", "archive")
 RATE_LIMIT_POLL_SECONDS = 120
 REPLY_SYNC_GRACE_SECONDS = 60
+# The terminal API can run commands on the host, so it also needs this token (kept by `up` in the state directory).
+TOKEN_FILE = "terminal-token"
+TOKEN_COOKIE = "session_dashboard_token"
+TOKEN_MAX_AGE = 365 * 24 * 3600
+RESUME_GUARD_SECONDS = 15
 
 
 class Conflict(Exception):
     pass
+
+
+class Forbidden(Exception):
+    pass
+
+
+def terminal_token():
+    try:
+        return (dashboard_state.ROOT / TOKEN_FILE).read_text().strip() or None
+    except OSError:
+        return None
+
+
+def cookie_value(header, name):
+    """Find one cookie by hand. Other local servers share cookies with this host, and a cookie that
+    SimpleCookie cannot parse would make it drop all the others."""
+    for part in header.split(";"):
+        key, separator, value = part.strip().partition("=")
+        if separator and key == name:
+            return value
+    return None
+
+
+def terminal_authorized(request):
+    token = terminal_token()
+    if not token:
+        return False
+    value = cookie_value(request.headers.get("Cookie", ""), TOKEN_COOKIE)
+    return value is not None and hmac.compare_digest(value.encode(), token.encode())
+
+
+def read_payload(request):
+    """Read a JSON request body that only this page can send."""
+    if request.headers.get("Content-Type") != "application/json":
+        raise Forbidden
+    length = int(request.headers.get("Content-Length", 0))
+    if not 0 < length <= 131_072:
+        raise ValueError("リクエスト本文は 1〜131072 バイトで指定してください。")
+    return json.loads(request.rfile.read(length))
 
 
 class TerminalStreams:
@@ -36,21 +82,30 @@ class TerminalStreams:
     def add(self, connection):
         stream_id = secrets.token_urlsafe(12)
         with self.lock:
-            self.connections[stream_id] = connection
+            self.connections[stream_id] = (connection, threading.Lock())
         return stream_id
 
     def remove(self, stream_id):
         with self.lock:
-            connection = self.connections.pop(stream_id, None)
-        if connection:
-            connection.close()
+            entry = self.connections.pop(stream_id, None)
+        if entry:
+            entry[0].close()
 
     def send(self, stream_id, write):
         with self.lock:
-            connection = self.connections.get(stream_id)
-            if connection is None:
-                raise FileNotFoundError("端末の接続が見つかりません。")
-            write(connection)
+            entry = self.connections.get(stream_id)
+        if entry is None:
+            raise FileNotFoundError("端末の接続が見つかりません。")
+        connection, send_lock = entry
+        # A slow terminal holds up its own input only, not every other terminal's.
+        with send_lock:
+            try:
+                write(connection)
+            except BaseException:
+                # A frame that was only partly sent would be read as the start of the next one, so the
+                # connection cannot be used again. The browser reconnects with a new one.
+                self.remove(stream_id)
+                raise
 
 
 def error_detail(error):
@@ -197,13 +252,14 @@ class Dashboard:
             choices = set(runtime["codexChoices"])
             deletion_locks = {("codex", uid) for uid in runtime.get("codexDeletionLocks", [])}
             claude_live = {record["sessionId"]: record for record in runtime.get("claudeSessions", [])}
+            # None means the bridge could not list them, which is not the same as having none.
             terminals = runtime.get("terminals", [])
         except (OSError, ValueError, RuntimeError) as error:
             live_activity_error = error
             opened = {key for key, record in events.items() if record["open"]}
             choices = set()
             claude_live = {}
-            terminals = []
+            terminals = None
         return events, preferences, opened, choices, claude_live, deletion_locks, terminals, live_activity_error
 
     def reply(self, row, event):
@@ -254,7 +310,7 @@ class Dashboard:
         with self.lock:
             self.sync(force)
             events, preferences, opened, choices, claude_live, deletion_locks, terminals, _ = self.state()
-            terminal_names = {tuple(item["session"]): item["name"] for item in terminals if item["session"]}
+            terminal_names = {tuple(item["session"]): item["name"] for item in terminals or [] if item["session"]}
             labels = self.labels()
             rows = []
             for provider in PROVIDERS:
@@ -428,11 +484,15 @@ class Dashboard:
 
 class Application:
     title = "セッションダッシュボード"
+    # The terminal's renderer needs inline styles when it cannot use WebGL. See `Handler.respond` in server.py.
+    inline_styles = True
 
     def __init__(self):
         self.dashboard = Dashboard()
         self.rate_limits = RateLimits()
         self.streams = TerminalStreams()
+        self.resuming = {}
+        self.resuming_lock = threading.Lock()
         threading.Thread(target=maintenance.run, args=(self.dashboard.lock,), daemon=True).start()
 
     def get(self, request, path, query):
@@ -443,11 +503,13 @@ class Application:
             except Exception as error:
                 logging.exception("Dashboard history request failed")
                 return request.respond(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": error_detail(error)})
-            return request.respond(HTTPStatus.OK, rows)
+            return request.respond(HTTPStatus.OK, {**rows, "terminalAuthorized": terminal_authorized(request)})
         if path in {"/api/user-message", "/api/user-messages"}:
             return self.user_message(request, params, multiple=path == "/api/user-messages")
         if path == "/api/terminal/stream":
             return self.terminal_stream(request, params)
+        if path == "/api/login":
+            return self.terminal_login(request, params)
         if path == "/api/rate-limits":
             limits = self.rate_limits.read(params.get("refresh") == ["1"])
             return request.respond(HTTPStatus.OK, limits)
@@ -487,15 +549,41 @@ class Application:
             return request.respond(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": error_detail(error)})
         return request.respond(HTTPStatus.OK, data)
 
+    def terminal_login(self, request, params):
+        """Trade the token that `up` prints for a cookie, which the terminal API then requires."""
+        token = terminal_token()
+        given = params.get("token", [""])[0]
+        if not token or not hmac.compare_digest(given.encode(), token.encode()):
+            return request.respond(HTTPStatus.FORBIDDEN, {"error": "トークンが正しくありません。"})
+        request.send_response(HTTPStatus.SEE_OTHER)
+        request.send_header(
+            "Set-Cookie",
+            f"{TOKEN_COOKIE}={token}; Path=/session-dashboard/; HttpOnly; SameSite=Strict; Max-Age={TOKEN_MAX_AGE}",
+        )
+        request.send_header("Location", "/session-dashboard/")
+        request.send_header("Cache-Control", "no-store")
+        request.send_header("Content-Length", "0")
+        request.end_headers()
+
+    @staticmethod
+    def unauthorized(request):
+        return request.respond(HTTPStatus.UNAUTHORIZED, {
+            "error": "端末を使うには、bin/ai/session-dashboard.sh up が表示するトークン付きの URL を一度開いてください。",
+        })
+
     def terminal_stream(self, request, params):
         """Send a terminal's output as server-sent events; the keyboard goes through POST /api/terminal."""
         if request.headers.get("Sec-Fetch-Site") not in (None, "same-origin"):
             return request.respond(HTTPStatus.FORBIDDEN, {"error": "この操作はローカル画面から実行してください。"})
+        if not terminal_authorized(request):
+            return self.unauthorized(request)
         try:
             name = params.get("name", [""])[0]
             terminal.provider_of(name)
             cols, rows = int(params.get("cols", ["80"])[0]), int(params.get("rows", ["24"])[0])
             connection = history.bridge_stream("term/attach", name=name, cols=cols, rows=rows)
+            # A stuck terminal must not hold a sending thread forever.
+            connection.settimeout(30)
         except ValueError as error:
             return request.respond(HTTPStatus.BAD_REQUEST, {"error": error_detail(error)})
         except (OSError, RuntimeError) as error:
@@ -518,7 +606,13 @@ class Application:
                     continue
                 data = connection.recv(65536)
                 if not data:
-                    request.wfile.write(b"event: end\ndata: -\n\n")
+                    # The bridge restarting also ends the stream. Only a session that is gone ends the view.
+                    try:
+                        gone = not history.bridge("term/exists", name=name)
+                    except (OSError, RuntimeError, ValueError):
+                        gone = False
+                    if gone:
+                        request.wfile.write(b"event: end\ndata: -\n\n")
                     break
                 request.wfile.write(b"data: " + base64.b64encode(data) + b"\n\n")
         except OSError:
@@ -526,25 +620,48 @@ class Application:
         finally:
             self.streams.remove(stream_id)
 
+    def claim_resume(self, key):
+        """Refuse a second resume of the same session while the first one is still starting."""
+        now = time.monotonic()
+        with self.resuming_lock:
+            self.resuming = {k: at for k, at in self.resuming.items() if now - at < RESUME_GUARD_SECONDS}
+            if key in self.resuming:
+                raise Conflict("このセッションは起動中です。")
+            self.resuming[key] = now
+
     def terminal_post(self, request):
-        if request.headers.get("Content-Type") != "application/json":
-            return request.respond(HTTPStatus.FORBIDDEN, {"error": "この操作はローカル画面から実行してください。"})
+        if not terminal_authorized(request):
+            return self.unauthorized(request)
         try:
-            length = int(request.headers.get("Content-Length", 0))
-            if not 0 < length <= 131_072:
-                raise ValueError("リクエスト本文は 1〜131072 バイトで指定してください。")
-            payload = json.loads(request.rfile.read(length))
+            payload = read_payload(request)
             action = payload["action"]
             result = {}
             if action == "start":
                 provider, resume = payload["provider"], payload.get("resume")
+                claimed = None
                 if resume is None:
                     cwd = payload["cwd"]
                 else:
                     with self.dashboard.lock:
                         self.dashboard.sync()
-                        cwd = self.dashboard.lookup(provider, resume)["project"]
-                result = history.bridge("term/start", provider=provider, cwd=cwd, resume=resume)
+                        row = self.dashboard.lookup(provider, resume)
+                        runtime = self.dashboard.state()
+                        opened, terminals = runtime[2], runtime[6] or []
+                        if (provider, resume) in opened or row["nativeActive"]:
+                            raise Conflict("CUI で開いているセッションです。")
+                        # The hooks can lag behind, so also look at what the dashboard itself started.
+                        if any(item.get("resume") == resume and item["provider"] == provider for item in terminals):
+                            raise Conflict("このセッションは、すでにブラウザの端末で開いています。")
+                        cwd = row["project"]
+                    claimed = (provider, resume)
+                    self.claim_resume(claimed)
+                try:
+                    result = history.bridge("term/start", provider=provider, cwd=cwd, resume=resume)
+                except BaseException:
+                    if claimed:
+                        with self.resuming_lock:
+                            self.resuming.pop(claimed, None)
+                    raise
             elif action == "kill":
                 terminal.provider_of(payload["name"])
                 history.bridge("term/kill", name=payload["name"])
@@ -558,6 +675,8 @@ class Application:
                 self.streams.send(payload["stream"], lambda connection: terminal.send_resize(connection, cols, rows))
             else:
                 raise ValueError("未対応の端末操作です。")
+        except Forbidden:
+            return request.respond(HTTPStatus.FORBIDDEN, {"error": "この操作はローカル画面から実行してください。"})
         except (ValueError, AttributeError, KeyError, TypeError) as error:
             return request.respond(HTTPStatus.BAD_REQUEST, {"error": error_detail(error)})
         except FileNotFoundError as error:
@@ -571,13 +690,8 @@ class Application:
             return self.terminal_post(request)
         if path != "/api/actions":
             return request.not_found()
-        if request.headers.get("Content-Type") != "application/json":
-            return request.respond(HTTPStatus.FORBIDDEN, {"error": "この操作はローカル画面から実行してください。"})
         try:
-            length = int(request.headers.get("Content-Length", 0))
-            if not 0 < length <= 131_072:
-                raise ValueError("リクエスト本文は 1〜131072 バイトで指定してください。")
-            payload = json.loads(request.rfile.read(length))
+            payload = read_payload(request)
             action, items = payload["action"], payload["items"]
             if not isinstance(action, str) or action not in SESSION_ACTIONS:
                 raise ValueError("未対応のセッション操作です。")
@@ -598,6 +712,8 @@ class Application:
                 any(label not in SESSION_LABELS for label in value)
             ):
                 raise ValueError("ラベルの指定が不正です。")
+        except Forbidden:
+            return request.respond(HTTPStatus.FORBIDDEN, {"error": "この操作はローカル画面から実行してください。"})
         except (ValueError, AttributeError, KeyError, TypeError) as error:
             return request.respond(HTTPStatus.BAD_REQUEST, {"error": error_detail(error)})
         try:

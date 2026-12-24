@@ -184,8 +184,9 @@ def activity(launcher=None):
     ]
     try:
         terminals = terminal.terminals(candidates)
-    except (OSError, subprocess.SubprocessError):
-        terminals = []
+    except (OSError, RuntimeError, ValueError, subprocess.SubprocessError):
+        # None tells the dashboard that the list is unknown, which is not the same as no terminals.
+        terminals = None
     return {"open": list(opened), "codexChoices": choices, "claudeSessions": claude_sessions,
             "codexDeletionLocks": sorted(deletion_locks()), "terminals": terminals}
 
@@ -211,6 +212,7 @@ class Handler(socketserver.StreamRequestHandler):
                 params = request["params"]
                 # The connection now carries the terminal's bytes, so it stays open until either side closes.
                 self.connection.settimeout(None)
+                # A failure before the reply goes to the dashboard as an error; after it, relay ends the stream itself.
                 terminal.relay(self.connection, params["name"], params["cols"], params["rows"])
                 return
             if method == "local/ping":
@@ -228,6 +230,8 @@ class Handler(socketserver.StreamRequestHandler):
             elif method == "term/start":
                 params = request["params"]
                 result = {"name": terminal.start(params["provider"], params["cwd"], params.get("resume"))}
+            elif method == "term/exists":
+                result = terminal.exists(request["params"]["name"])
             elif method == "term/kill":
                 terminal.kill(request["params"]["name"])
                 result = True
