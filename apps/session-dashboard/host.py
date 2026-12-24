@@ -182,13 +182,17 @@ def activity(launcher=None):
         session_id for session_id, path in rollouts.items()
         if ("codex", session_id) in opened and pending_choice(path)
     ]
+    # One scan of the process table serves both the memory of every open session and the terminals.
+    # A failure here must not take the rest of the activity down: the memory is left out and the terminals become unknown.
     try:
-        terminals = terminal.terminals(candidates)
+        table = terminal.process_table()
+        memory = terminal.session_memory(candidates, table)
+        terminals = terminal.terminals(candidates, table)
     except (OSError, RuntimeError, ValueError, subprocess.SubprocessError):
         # None tells the dashboard that the list is unknown, which is not the same as no terminals.
-        terminals = None
+        memory, terminals = [], None
     return {"open": list(opened), "codexChoices": choices, "claudeSessions": claude_sessions,
-            "codexDeletionLocks": sorted(deletion_locks()), "terminals": terminals}
+            "codexDeletionLocks": sorted(deletion_locks()), "terminals": terminals, "memory": memory}
 
 
 def codex_rate_limits(client):

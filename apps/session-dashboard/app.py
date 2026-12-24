@@ -194,6 +194,8 @@ class Dashboard:
         self.errors = {}
         self.last_sync = 0
         self.reply_cache = {}
+        # Which terminal runs which session, as last seen. It stands in while the list of terminals is unknown.
+        self.last_terminal_names = {}
         with database() as conn:
             conn.execute("INSERT OR IGNORE INTO dashboard VALUES ('created',?)", (time.time_ns(),))
             self.created = conn.execute("SELECT value FROM dashboard WHERE key='created'").fetchone()[0]
@@ -254,13 +256,15 @@ class Dashboard:
             claude_live = {record["sessionId"]: record for record in runtime.get("claudeSessions", [])}
             # None means the bridge could not list them, which is not the same as having none.
             terminals = runtime.get("terminals", [])
+            memory = {(provider, session_id): used for provider, session_id, used in runtime.get("memory", [])}
         except (OSError, ValueError, RuntimeError) as error:
             live_activity_error = error
             opened = {key for key, record in events.items() if record["open"]}
             choices = set()
             claude_live = {}
             terminals = None
-        return events, preferences, opened, choices, claude_live, deletion_locks, terminals, live_activity_error
+            memory = {}
+        return events, preferences, opened, choices, claude_live, deletion_locks, terminals, live_activity_error, memory
 
     def reply(self, row, event):
         key = (row["provider"], row["id"])
@@ -309,8 +313,13 @@ class Dashboard:
         codex_loaded, codex_loaded_error = self.loaded_codex.snapshot(force)
         with self.lock:
             self.sync(force)
-            events, preferences, opened, choices, claude_live, deletion_locks, terminals, _ = self.state()
-            terminal_names = {tuple(item["session"]): item["name"] for item in terminals or [] if item["session"]}
+            events, preferences, opened, choices, claude_live, deletion_locks, terminals, _, memory = self.state()
+            if terminals is None:
+                terminal_names = self.last_terminal_names
+            else:
+                terminal_names = self.last_terminal_names = {
+                    tuple(item["session"]): item["name"] for item in terminals if item["session"]}
+            terminal_memory = {item["name"]: item["memoryKb"] for item in terminals or []}
             labels = self.labels()
             rows = []
             for provider in PROVIDERS:
@@ -378,7 +387,24 @@ class Dashboard:
                         "conversationEmpty": conversation_empty and not (phase or reply_at),
                         "labels": labels.get(key, []),
                         "terminal": terminal_names.get(key),
+                        "memoryKb": terminal_memory.get(terminal_names.get(key), memory.get(key)),
                     })
+            # A terminal that no session row claims is still shown, so that it can be seen and ended: one that was
+            # just started and is not matched yet, or one whose CLI failed and was kept on screen.
+            claimed = {row["terminal"] for row in rows if row["terminal"]}
+            for item in terminals or []:
+                if item["name"] in claimed:
+                    continue
+                exited = item.get("exited") is not None
+                rows.append({
+                    "id": f"terminal:{item['name']}", "provider": item["provider"],
+                    "title": "CLI は終了しました" if exited else "起動中の端末",
+                    "project": item["cwd"], "branch": None, "created": item["created"], "updated": item["created"],
+                    "nativeActive": False, "status": "terminal_exited" if exited else "terminal_starting",
+                    "active": True, "replyId": None, "historyAvailable": False, "deleteLocked": False,
+                    "conversationEmpty": False, "labels": [], "terminal": item["name"], "terminalOnly": True,
+                    "memoryKb": item["memoryKb"],
+                })
             rows.sort(key=lambda row: row["updated"], reverse=True)
             errors = self.errors.copy()
             if codex_loaded_error:
@@ -436,7 +462,7 @@ class Dashboard:
                 return [{**item, "ok": False, "error": "セッション状態を同期中です。もう一度お試しください。"}
                         for item in items]
             self.sync(force=True)
-            events, _, opened, _, _, deletion_locks, _, _ = self.state()
+            events, _, opened, _, _, deletion_locks, _, _, _ = self.state()
             result = []
             for item in items:
                 provider, session_id = item["provider"], item["id"]

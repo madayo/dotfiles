@@ -111,7 +111,18 @@ def match_session(provider, tree, candidates):
     return max(found)[1] if found else None
 
 
-def terminals(candidates=()):
+def session_memory(candidates, table):
+    """Resident memory in KiB of each session's CLI process and its descendants, as [provider, id, kib] entries."""
+    memory = {}
+    for provider, session_id, pid, _ in candidates:
+        tree = process_tree(pid, table)
+        used = sum(table[member][1] for member in tree if member in table)
+        key = (provider, session_id)
+        memory[key] = max(memory.get(key, 0), used)
+    return [[provider, session_id, used] for (provider, session_id), used in memory.items()]
+
+
+def terminals(candidates=(), table=None):
     """List the dashboard's terminals with their memory use and, when known, the session they run.
 
     No tmux server, or no tmux at all, means no terminals. Any other failure raises, so that a caller
@@ -126,7 +137,6 @@ def terminals(candidates=()):
         if any(message in result.stderr for message in NO_SERVER):
             return []
         raise RuntimeError(result.stderr.strip() or "tmux の一覧を取得できません。")
-    table = None
     listed, seen = [], set()
     for line in result.stdout.splitlines():
         try:

@@ -37,9 +37,9 @@
       <div id="rate-limits" class="usage-grid"></div>
     </section>
     <nav aria-label="セッションの表示">
-      <fieldset id="status-filters" class="status-filters">
-        <legend class="visually-hidden">状態フィルター</legend>
-        <label class="all-statuses"><input type="checkbox" id="all-statuses" form="search-filters" checked><span>すべて</span></label>
+      <fieldset id="place-filters" class="place-filters">
+        <legend class="visually-hidden">起動場所フィルター</legend>
+        <label class="all-places"><input type="checkbox" id="all-places" form="search-filters" checked><span>すべて</span></label>
       </fieldset>
     </nav>
     <fieldset id="label-filters" class="label-filters">
@@ -84,6 +84,7 @@
           <button type="button" id="batch" data-action="delete" class="danger" disabled>選択した履歴を削除</button>
         </div>
         <p id="result-count" class="result-count" role="status"></p>
+        <button type="button" id="end-visible-terminals" class="danger end-visible" hidden></button>
       </form>
       <div class="table-scroll">
         <table aria-describedby="result-count">
@@ -93,13 +94,20 @@
       <p id="empty" class="empty">読み込み中…</p>
     </section>
   </main>
+  <div id="split-handle" class="split-handle">
+    <div id="split-grip" class="split-grip" role="separator" aria-orientation="vertical" tabindex="0"
+      aria-label="一覧と端末の境界" title="ドラッグで幅を変えます。ダブルクリックで元に戻します。"></div>
+    <div class="split-buttons">
+      <button type="button" id="list-toggle" class="split-button">◀</button>
+      <button type="button" id="terminal-toggle" class="split-button">▶</button>
+    </div>
+  </div>
   <aside id="terminal-panel" class="terminal-panel" aria-label="端末" hidden>
     <div class="terminal-bar">
-      <select id="terminal-select" aria-label="端末を選ぶ"></select>
+      <span id="terminal-title" class="terminal-title"></span>
       <span id="terminal-status" class="terminal-status" role="status"></span>
       <button type="button" id="terminal-cli" title="Windows Terminal で同じセッションを開くコマンドをコピーします。">CLI で開く</button>
       <button type="button" id="terminal-detach" title="画面との接続だけを外します。セッションは動き続けます。">閉じる</button>
-      <button type="button" id="terminal-kill" class="danger" title="セッションを終了します。">終了</button>
     </div>
     <div id="terminal-screen" class="terminal-screen"></div>
   </aside>
@@ -114,6 +122,19 @@
       <div class="dialog-actions">
         <button type="button" id="cancel">キャンセル</button>
         <button type="submit" class="primary" id="confirm">保存</button>
+      </div>
+    </form>
+  </dialog>
+  <dialog id="end-dialog" aria-labelledby="end-title">
+    <form id="end-form" method="dialog">
+      <h2 id="end-title">セッションを終了</h2>
+      <p id="end-message"></p>
+      <ul id="end-sessions"></ul>
+      <p id="end-busy" class="end-busy" hidden></p>
+      <p>実行中の処理も止まり、再開するときは会話を読み込み直します。</p>
+      <div class="dialog-actions">
+        <button type="button" id="end-cancel">キャンセル</button>
+        <button type="submit" class="danger" id="end-confirm" value="end">終了する</button>
       </div>
     </form>
   </dialog>

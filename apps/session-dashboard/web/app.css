@@ -36,7 +36,7 @@ h2{font-size:1.35rem}
 .refresh-controls{display:flex;align-items:center;gap:.8rem;margin-inline-start:auto}
 .sync{font-size:.875rem;color:#dce5ff;font-variant-numeric:tabular-nums;white-space:nowrap}
 nav{display:flex;margin-bottom:.5rem}
-.status-filters{
+.place-filters{
   display:flex;
   align-items:stretch;
   flex:1 1 auto;
@@ -47,7 +47,7 @@ nav{display:flex;margin-bottom:.5rem}
   border:0;
   border-block-end:1px solid #cbd3e1;
 }
-.status-filters label{
+.place-filters label{
   position:relative;
   display:inline-flex;
   align-items:center;
@@ -64,12 +64,12 @@ nav{display:flex;margin-bottom:.5rem}
   background:var(--category-background,transparent);
   cursor:pointer;
 }
-.status-filters label:has(input:checked,input:indeterminate){box-shadow:inset 0 -3px var(--category-color,var(--accent))}
-.status-filters .all-statuses{flex:none;margin-inline-end:.9rem}
-.status-filters input{flex:none;margin:0;accent-color:var(--category-color,var(--accent))}
-.status-filters input:focus-visible{outline-offset:1px}
-.status-filters:disabled{opacity:.65}
-.status-filters:disabled label{cursor:default}
+.place-filters label:has(input:checked,input:indeterminate){box-shadow:inset 0 -3px var(--category-color,var(--accent))}
+.place-filters .all-places{flex:none;margin-inline-end:.9rem}
+.place-filters input{flex:none;margin:0;accent-color:var(--category-color,var(--accent))}
+.place-filters input:focus-visible{outline-offset:1px}
+.place-filters:disabled{opacity:.65}
+.place-filters:disabled label{cursor:default}
 .view-count{
   position:absolute;
   inset-block-start:.12rem;
@@ -118,7 +118,7 @@ nav{display:flex;margin-bottom:.5rem}
   .heading-actions{gap:.4rem}
   .heading-actions button{padding-inline:.38rem;font-size:.75rem}
   .topbar{flex-wrap:wrap;gap:.5rem}
-  .status-filters label{padding-inline:.35rem;font-size:.75rem}
+  .place-filters label{padding-inline:.35rem;font-size:.75rem}
   .usage-grid{grid-template-columns:1fr}
 }
 .filters{padding:.75rem 1rem;display:flex;align-items:center;gap:.6rem;flex-wrap:wrap}
@@ -260,6 +260,14 @@ dialog .label-choice input{margin-top:.2rem}
 .category-idle,.category-review{--category-color:#92400e;--category-background:#fffbeb}
 .category-continue{--category-color:#9a3412;--category-background:#fed7aa}
 .category-history{--category-color:#525252;--category-background:#f5f5f5}
+.category-place-browser{--category-color:#0f766e;--category-background:#f0fdfa}
+.category-place-cli{--category-color:#4338ca;--category-background:#eef2ff}
+.category-place-stopped{--category-color:#525252;--category-background:#f5f5f5}
+.session-place{display:inline-flex;align-items:center;padding:.12rem .45rem;border-radius:6px;font-size:.75rem;font-weight:700;white-space:nowrap}
+.session-place.browser{background:#f0fdfa;color:#0f766e}
+.session-place.cli{background:#eef2ff;color:#4338ca}
+.session-memory{font-size:.8rem;font-weight:500;font-variant-numeric:tabular-nums;color:var(--muted);white-space:nowrap}
+.end-visible{font-size:.8125rem}
 /* 左側が折り返しても、操作は1段目の高さにそろえる。 */
 .row-actions{display:flex;gap:.45rem;align-self:start}
 /* 押せない操作は薄くするだけでなく、グレーの塗りつぶしと白いアイコンにして押せないことをはっきり示す。 */
@@ -354,6 +362,7 @@ dialog p,dialog li{overflow-wrap:anywhere;font-size:.9rem}
 dialog ul{padding-left:1.4rem;max-height:12rem;overflow:auto}
 .dialog-actions{display:flex;justify-content:flex-end;gap:.5rem;margin-top:1.15rem}
 #details-dialog{width:min(92vw,42rem)}
+.end-busy{color:#a51232;font-weight:700}
 .usage-guide{display:grid;gap:.6rem;margin:1.1rem 0;padding:0;list-style:none}
 .usage-guide li{display:flex;align-items:center;gap:.65rem}
 .usage-swatch{flex:none;width:1.6rem;height:.75rem;border-radius:3px;background:var(--usage-fill)}
@@ -382,14 +391,27 @@ dialog ul{padding-left:1.4rem;max-height:12rem;overflow:auto}
 .workspace>main{min-width:0;width:100%}
 body.terminal-open{display:flex;flex-direction:column;height:100vh;overflow:hidden}
 body.terminal-open .topbar{flex:none}
-.workspace.terminal-open{flex:1;min-height:0;grid-template-columns:minmax(26rem,42%) minmax(0,1fr)}
-.workspace.terminal-open>main{max-width:none;overflow-y:auto;padding-inline:1rem}
+.workspace.terminal-open{--list-width:42%;flex:1;min-height:0;grid-template-rows:minmax(0,1fr);grid-template-columns:clamp(18rem,var(--list-width),calc(100% - 20rem - 14px)) 14px minmax(0,1fr)}
+.workspace.terminal-open>main{max-width:none;min-height:0;margin:0;overflow-y:auto;padding-inline:1rem}
+.split-handle{display:none;position:relative;background:#2b3550}
+.split-grip{position:absolute;inset:0;cursor:col-resize;touch-action:none}
+.split-grip:hover,.split-grip:focus-visible,.workspace.dragging .split-grip{background:#5b7bd5}
+.split-buttons{position:absolute;top:12px;left:0;right:0;display:flex;flex-direction:column;gap:4px;z-index:1}
+.split-buttons .split-button{min-height:0;height:28px;padding:0;border-radius:4px;border-color:#495675;background:#19263e;color:#fff;font-size:.6rem;line-height:1}
+.split-buttons .split-button:hover:not(:disabled){background:#2b4075;border-color:#7a8fc8}
+.workspace.terminal-open .split-handle{display:block}
+.workspace.dragging{user-select:none}
+.workspace.terminal-open.list-hidden{grid-template-columns:0 14px minmax(0,1fr)}
+.workspace.terminal-open.list-hidden>main{overflow:hidden;padding:0;visibility:hidden}
+.workspace.terminal-open.terminal-hidden{grid-template-columns:minmax(0,1fr) 14px 0}
+.workspace.terminal-open.terminal-hidden .terminal-panel{overflow:hidden;visibility:hidden;border:0}
 .terminal-panel{display:flex;flex-direction:column;min-width:0;min-height:0;background:#0b1220;border-inline-start:1px solid #2b3550}
 .terminal-bar{display:flex;align-items:center;gap:.5rem;padding:.5rem .75rem;background:#10192b}
-.terminal-bar select{flex:0 1 22rem;min-width:0}
-.terminal-bar button{font-size:.8125rem}
 .terminal-status{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#dce5ff;font-size:.8125rem}
 .terminal-screen{flex:1;min-height:0;padding:.5rem;overflow:hidden}
+.terminal-title{display:flex;align-items:center;gap:.5rem;flex:1 1 0;min-width:0;color:#fff;font-size:.875rem;font-weight:650}
+.terminal-title .provider{flex:none}
+.terminal-title-text{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .launch-providers{display:flex;gap:1.2rem;margin:0 0 .9rem;padding:0;border:0}
 .launch-providers label{display:flex;align-items:center;gap:.4rem}
 #launch-form input[type=text]{width:100%}

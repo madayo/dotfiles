@@ -95,6 +95,16 @@ class ListTests(unittest.TestCase):
                     self.assertRaises(RuntimeError):
                 terminal.terminals()
 
+    def test_a_process_table_that_was_passed_in_is_used_and_not_read_again(self):
+        listing = "sd-claude-0123abcd\t10\t5\t0\t\t\n"
+        table = {10: (1, 100), 11: (10, 50)}
+        with patch.object(terminal.shutil, "which", return_value="/bin/tmux"), \
+                patch.object(terminal, "tmux", return_value=self.result(0, stdout=listing)), \
+                patch.object(terminal, "process_table", side_effect=AssertionError("read again")), \
+                patch.object(terminal.os, "readlink", return_value="/work"):
+            (item,) = terminal.terminals((), table)
+        self.assertEqual(item["memoryKb"], 150)
+
     def test_a_machine_without_tmux_has_no_terminals(self):
         with patch.object(terminal.shutil, "which", return_value=None):
             self.assertEqual(terminal.terminals(), [])
@@ -220,6 +230,14 @@ class RealTmuxTests(unittest.TestCase):
         self.assertFalse(terminal.exists(name))
 
 
+class SessionMemoryTests(unittest.TestCase):
+    def test_memory_adds_the_process_and_its_descendants_and_keeps_the_larger_candidate(self):
+        table = {1: (0, 10), 10: (1, 100), 11: (10, 50), 20: (1, 70), 30: (1, 5)}
+        candidates = [("claude", "a", 10, 1), ("claude", "a", 20, 2), ("codex", "b", 30, 3), ("codex", "gone", 99, 4)]
+        self.assertEqual(sorted(terminal.session_memory(candidates, table)),
+                         [["claude", "a", 150], ["codex", "b", 5], ["codex", "gone", 0]])
+
+
 class SessionMatchTests(unittest.TestCase):
     def test_process_tree_collects_descendants_only(self):
         table = {1: (0, 10), 10: (1, 20), 11: (10, 30), 12: (11, 40), 20: (1, 50)}
@@ -269,7 +287,7 @@ class DashboardTerminalTests(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.enterContext(patch.object(state, "ROOT", Path(tmp.name)))
-        self.runtime = {"open": [], "codexChoices": [], "codexDeletionLocks": [], "claudeSessions": [], "terminals": []}
+        self.runtime = {"open": [], "codexChoices": [], "codexDeletionLocks": [], "claudeSessions": [], "terminals": [], "memory": []}
         self.enterContext(patch.object(app.history, "bridge", return_value=self.runtime))
         self.dashboard = app.Dashboard()
         self.enterContext(patch.object(self.dashboard, "sync"))
@@ -284,16 +302,54 @@ class DashboardTerminalTests(unittest.TestCase):
             {"name": "sd-codex-0123abcd", "provider": "codex", "cwd": "/", "created": 1, "memoryKb": 10, "session": ["codex", "s"]},
             {"name": "sd-claude-0123abcd", "provider": "claude", "cwd": "/", "created": 2, "memoryKb": 20, "session": None},
         ]
-        self.assertIsNone(self.dashboard.rows()["sessions"][0]["terminal"])
+        self.assertIsNone(self.row("s")["terminal"])
         self.runtime["terminals"] = terminals
         data = self.dashboard.rows()
-        self.assertEqual(data["sessions"][0]["terminal"], "sd-codex-0123abcd")
+        self.assertEqual(self.row("s")["terminal"], "sd-codex-0123abcd")
+        self.assertEqual(self.row("s")["memoryKb"], 10)
         # A terminal whose session is not known yet is still listed.
         self.assertEqual(data["terminals"], terminals)
+
+    def row(self, session_id):
+        return next(row for row in self.dashboard.rows()["sessions"] if row["id"] == session_id)
+
+    def test_a_terminal_without_a_session_row_gets_a_row_of_its_own(self):
+        self.runtime["terminals"] = [
+            {"name": "sd-claude-0123abcd", "provider": "claude", "cwd": "/work", "created": 5, "memoryKb": 20,
+             "session": None, "exited": None},
+            {"name": "sd-claude-4567abcd", "provider": "claude", "cwd": "", "created": 6, "memoryKb": 0,
+             "session": None, "exited": 3},
+        ]
+        rows = {row["terminal"]: row for row in self.dashboard.rows()["sessions"] if row.get("terminalOnly")}
+        self.assertEqual(rows["sd-claude-0123abcd"]["status"], "terminal_starting")
+        self.assertEqual(rows["sd-claude-0123abcd"]["memoryKb"], 20)
+        self.assertEqual(rows["sd-claude-4567abcd"]["status"], "terminal_exited")
+        for row in rows.values():
+            self.assertFalse(row["historyAvailable"])
+            self.assertTrue(row["active"])
+        # The session row itself is not a terminal-only row.
+        self.assertFalse(self.row("s").get("terminalOnly"))
+
+    def test_a_session_run_by_a_cli_shows_the_memory_of_its_process(self):
+        self.runtime["memory"] = [["codex", "s", 4096], ["claude", "other", 1]]
+        self.assertEqual(self.row("s")["memoryKb"], 4096)
+        self.assertIsNone(self.row("s")["terminal"])
+        del self.runtime["memory"]
+        self.assertIsNone(self.row("s")["memoryKb"])
 
     def test_older_bridge_without_terminals_still_works(self):
         del self.runtime["terminals"]
         self.assertEqual(self.dashboard.rows()["terminals"], [])
+
+    def test_rows_keep_their_terminal_while_the_list_is_unknown(self):
+        self.runtime["terminals"] = [
+            {"name": "sd-codex-0123abcd", "provider": "codex", "cwd": "/", "created": 1, "memoryKb": 10,
+             "session": ["codex", "s"], "exited": None}]
+        self.assertEqual(self.row("s")["terminal"], "sd-codex-0123abcd")
+        self.runtime["terminals"] = None
+        self.assertEqual(self.row("s")["terminal"], "sd-codex-0123abcd")
+        self.runtime["terminals"] = []
+        self.assertIsNone(self.row("s")["terminal"])
 
     def test_an_unknown_terminal_list_is_not_reported_as_empty(self):
         self.runtime["terminals"] = None
@@ -358,7 +414,7 @@ class TerminalPostTests(unittest.TestCase):
         self.application = app.Application.__new__(app.Application)
         self.application.dashboard = unittest.mock.MagicMock()
         self.application.dashboard.lookup.return_value = {"project": "/work/app", "nativeActive": False}
-        self.application.dashboard.state.return_value = ({}, {}, set(), set(), {}, set(), [], None)
+        self.application.dashboard.state.return_value = ({}, {}, set(), set(), {}, set(), [], None, {})
         self.application.streams = app.TerminalStreams()
         self.application.resuming = {}
         self.application.resuming_lock = threading.Lock()
@@ -377,10 +433,10 @@ class TerminalPostTests(unittest.TestCase):
         self.bridge.assert_called_once_with("term/start", provider="claude", cwd="/work/app", resume="abc-1")
 
     def test_a_session_that_is_open_or_starting_is_not_resumed_again(self):
-        self.application.dashboard.state.return_value = ({}, {}, {("claude", "abc-1")}, set(), {}, set(), [], None)
+        self.application.dashboard.state.return_value = ({}, {}, {("claude", "abc-1")}, set(), {}, set(), [], None, {})
         self.assertEqual(self.post({"action": "start", "provider": "claude", "resume": "abc-1"})[0],
                          HTTPStatus.SERVICE_UNAVAILABLE)
-        self.application.dashboard.state.return_value = ({}, {}, set(), set(), {}, set(), [], None)
+        self.application.dashboard.state.return_value = ({}, {}, set(), set(), {}, set(), [], None, {})
         self.application.dashboard.lookup.return_value = {"project": "/work/app", "nativeActive": True}
         self.assertEqual(self.post({"action": "start", "provider": "claude", "resume": "abc-1"})[0],
                          HTTPStatus.SERVICE_UNAVAILABLE)
@@ -393,7 +449,7 @@ class TerminalPostTests(unittest.TestCase):
 
     def test_a_session_already_running_in_a_terminal_is_not_resumed_again(self):
         running = {"name": "sd-claude-0123abcd", "provider": "claude", "resume": "abc-1"}
-        self.application.dashboard.state.return_value = ({}, {}, set(), set(), {}, set(), [running], None)
+        self.application.dashboard.state.return_value = ({}, {}, set(), set(), {}, set(), [running], None, {})
         self.assertEqual(self.post({"action": "start", "provider": "claude", "resume": "abc-1"})[0],
                          HTTPStatus.SERVICE_UNAVAILABLE)
         self.assertEqual(self.post({"action": "start", "provider": "codex", "resume": "abc-1"})[0], HTTPStatus.OK)
