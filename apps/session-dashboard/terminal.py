@@ -1,22 +1,16 @@
-"""Run Claude Code and Codex in a private tmux server and relay one attached client to the browser."""
-import fcntl
+"""Run Claude Code and Codex in a private tmux server."""
 import os
 from pathlib import Path
 import re
 import secrets
-import selectors
 import shutil
-import struct
 import subprocess
-import termios
 
 SERVER = "session-dashboard"
 CONFIG = Path(__file__).resolve().with_name("tmux.conf")
 PROVIDERS = ("claude", "codex")
 NAME = re.compile(r"sd-(claude|codex)-[0-9a-f]{8}")
 SESSION_ID = re.compile(r"[0-9A-Za-z][0-9A-Za-z_-]{0,199}")
-FRAME_HEADER = struct.Struct(">cI")
-MAX_FRAME = 65536
 # Candidates from the live registries outrank hook records, which can be stale.
 REGISTRY_RANK = 1 << 62
 # The dashboard's own settings and the launching CLI's markers must not leak into the terminals.
@@ -206,99 +200,4 @@ def kill(name):
     if result.returncode != 0:
         raise RuntimeError(result.stderr.strip() or "端末が見つかりません。")
 
-
-def window_size(cols, rows):
-    return min(max(int(cols), 10), 500), min(max(int(rows), 5), 200)
-
-
-def set_size(master, cols, rows):
-    cols, rows = window_size(cols, rows)
-    fcntl.ioctl(master, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
-
-
-def apply_frames(buffer, master):
-    """Apply complete frames from the dashboard: I = keyboard input, R = new size."""
-    while len(buffer) >= FRAME_HEADER.size:
-        kind, length = FRAME_HEADER.unpack_from(buffer)
-        if length > MAX_FRAME:
-            raise ValueError("Frame is too large")
-        end = FRAME_HEADER.size + length
-        if len(buffer) < end:
-            break
-        payload = buffer[FRAME_HEADER.size:end]
-        buffer = buffer[end:]
-        if kind == b"I":
-            os.write(master, payload)
-        elif kind == b"R" and length == 4:
-            set_size(master, *struct.unpack(">HH", payload))
-    return buffer
-
-
-def relay(connection, name, cols, rows):
-    """Attach a tmux client to a pseudo terminal and pass bytes both ways until either side closes."""
-    if not exists(name):
-        raise RuntimeError("端末が見つかりません。")
-    master, slave = os.openpty()
-    try:
-        set_size(master, cols, rows)
-        # `setsid -c` makes the pseudo terminal the client's controlling terminal, so resizing reaches tmux.
-        process = subprocess.Popen(
-            ["setsid", "-c", "tmux", "-L", SERVER, "-f", str(CONFIG), "-u", "attach-session", "-t", f"={name}"],
-            stdin=slave, stdout=slave, stderr=slave, close_fds=True,
-            env={**clean_env(), "TERM": "xterm-256color"},
-        )
-    except BaseException:
-        os.close(master)
-        raise
-    finally:
-        os.close(slave)
-    try:
-        connection.sendall(b'{"result": true}\n')
-        try:
-            buffer = b""
-            with selectors.DefaultSelector() as selector:
-                selector.register(master, selectors.EVENT_READ, "terminal")
-                selector.register(connection, selectors.EVENT_READ, "dashboard")
-                while True:
-                    for key, _ in selector.select():
-                        if key.data == "terminal":
-                            try:
-                                data = os.read(master, 65536)
-                            except OSError:
-                                return
-                            if not data:
-                                return
-                            connection.sendall(data)
-                        else:
-                            chunk = connection.recv(65536)
-                            if not chunk:
-                                return
-                            buffer = apply_frames(buffer + chunk, master)
-        except (OSError, ValueError):
-            # The reply has gone out, so the stream carries terminal bytes only and an error just ends it.
-            return
-    finally:
-        os.close(master)
-        # Detaching leaves the session running in the tmux server.
-        process.terminate()
-        try:
-            process.wait(timeout=2)
-        except subprocess.TimeoutExpired:
-            process.kill()
-            process.wait()
-
-
-def frame(kind, payload):
-    return FRAME_HEADER.pack(kind, len(payload)) + payload
-
-
-def send_input(connection, text):
-    data = text.encode("utf-8")
-    for start_at in range(0, len(data), MAX_FRAME):
-        connection.sendall(frame(b"I", data[start_at:start_at + MAX_FRAME]))
-
-
-def send_resize(connection, cols, rows):
-    cols, rows = window_size(cols, rows)
-    connection.sendall(frame(b"R", struct.pack(">HH", cols, rows)))
 

@@ -98,7 +98,9 @@ class AppTest(unittest.IsolatedAsyncioTestCase):
             await self.settle(pilot)
             self.assertEqual(self.ids(), ["run", "cui", "old", "locked"])
             self.assertIn("preview run", str(self.app.query_one("#detail-text").render()))
-            self.assertIn("残り 60%", str(self.app.query_one("#usage").render()))
+            usage = str(self.app.query_one("#usage").render())
+            self.assertIn("━━━━━━┄┄┄┄ 60%", usage)
+            self.assertEqual(len(usage.splitlines()), 2)
 
     async def test_duplicate_session_is_marked(self):
         self.host.running = {"run": [(11, "t-run", "/dev/pts/1"), (22, None, "/dev/pts/2")]}
@@ -160,27 +162,6 @@ class AppTest(unittest.IsolatedAsyncioTestCase):
                 await self.settle(pilot)
                 self.assertEqual(len(self.app.screen_stack), 1)
 
-    async def test_cleanup_selects_and_skips_locked_rows(self):
-        async with self.app.run_test(size=(60, 45)) as pilot:
-            await self.settle(pilot)
-            await pilot.press("s")
-            await self.settle(pilot)
-            self.assertEqual(self.ids(), ["old", "locked"])
-            self.assertIn(("zoom", True), self.host.calls)
-            await pilot.press("asterisk", "delete")
-            await self.settle(pilot)
-            await pilot.press("tab", "enter")
-            await self.settle(pilot)
-            self.assertEqual(self.client.calls, [("delete", ["old"], None)])
-            await pilot.press("equals_sign")
-            await self.settle(pilot)
-            self.app.screen.query_one(Input).value = "100"
-            await pilot.press("enter")
-            await self.settle(pilot)
-            self.assertEqual(self.ids(), [])
-            await pilot.press("s")
-            self.assertIn(("zoom", False), self.host.calls)
-
     async def test_search_filters_grouping_and_reset(self):
         async with self.app.run_test(size=(60, 45)) as pilot:
             await self.settle(pilot)
@@ -194,10 +175,10 @@ class AppTest(unittest.IsolatedAsyncioTestCase):
             await self.settle(pilot)
             self.app.screen.query_one("#places", SelectionList).deselect("stopped")
             # A key of the list must not act behind the dialog.
-            await pilot.press("s")
+            await pilot.press("g")
             await pilot.press("escape")
             await self.settle(pilot)
-            self.assertFalse(self.app.cleaning)
+            self.assertEqual(self.app.grouping, "")
             self.assertEqual(self.ids(), ["run", "cui"])
             await pilot.press("r", "g")
             await self.settle(pilot)

@@ -8,11 +8,9 @@ import math
 
 HOUR = 3_600_000
 DAY = 24 * HOUR
-BATCH_LIMIT = 100
 STALE_IDLE_MS = 2 * HOUR
-DEFAULT_DAYS = 30
 PROVIDERS = {"claude": "Claude Code", "codex": "Codex"}
-PLACES = {"browser": "起動中(ブラウザ)", "cli": "起動中(CLI)", "stopped": "未起動"}
+PLACES = {"browser": "起動中(ダッシュボード)", "cli": "起動中(CLI)", "stopped": "未起動"}
 # status: (icon, name, category, description)
 STATUSES = {
     "processing": ("◷", "処理中", "waiting", "AI が応答を作成中、または処理の完了を待っています。"),
@@ -31,7 +29,7 @@ CATEGORIES = {"waiting": ("青", "処理中"), "cli": ("赤", "CUI 対応"), "id
               "history": ("灰色", "未起動")}
 # The order is the display order, and the keys must match SESSION_LABELS of app.py.
 LABELS = {
-    "delete_planned": ("🗑️", "削除予定", "もう使わないセッションです。整理のときに削除します。"),
+    "delete_planned": ("🗑️", "削除予定", "もう使わないセッションです。あとで削除します。"),
     "release_waiting": ("⭐", "リリース待ち", "マージ済みで、デプロイやリリースを待っています。"),
     "reply_waiting": ("💬", "返信待ち", "レビュアーや依頼者など、人からの返事を待っています。"),
     "order_waiting": ("⏳", "順序待ち", "先に片付ける別の作業が終わるまで止めています。"),
@@ -54,7 +52,6 @@ class Filters:
     providers: set = field(default_factory=lambda: set(PROVIDERS))
     places: set = field(default_factory=lambda: set(PLACES))
     labels: set = field(default_factory=lambda: set(LABELS))
-    days: int = DEFAULT_DAYS
 
 
 def key_for(row):
@@ -67,12 +64,7 @@ def place_for(row):
     return "cli" if row["status"] in RUNNING else "stopped"
 
 
-def is_cleanup_candidate(row, days, now):
-    return bool(1 <= days <= 3650 and row.get("historyAvailable") and not row.get("active")
-                and row.get("updated", 0) > 0 and row["updated"] < now - days * DAY)
-
-
-def visible(rows, filters, cleaning, now):
+def visible(rows, filters):
     """Filter and order the rows. Within one rank they keep the server's newest-first order."""
     query = filters.query.strip().lower()
 
@@ -88,13 +80,10 @@ def visible(rows, filters, cleaning, now):
                 return False
         elif len(filters.labels) < len(LABELS):
             return False
-        if cleaning:
-            return is_cleanup_candidate(row, filters.days, now)
         return place_for(row) in filters.places
 
     found = [row for row in rows if matches(row)]
-    if not cleaning:
-        found.sort(key=lambda row: ATTENTION.get(row["status"], 3))
+    found.sort(key=lambda row: ATTENTION.get(row["status"], 3))
     return found
 
 
@@ -118,10 +107,8 @@ def grouped(rows, grouping, now):
     return sorted(groups.items(), key=lambda item: -max(row.get("updated") or 0 for row in item[1]))
 
 
-def can(action, row, cleaning=False):
+def can(action, row):
     """Whether a row allows an action, as the browser enables its buttons."""
-    if cleaning:
-        return False
     history = bool(row.get("historyAvailable"))
     if action == "terminal":
         return bool(row.get("terminal")) or (history and not row.get("active"))
@@ -132,10 +119,6 @@ def can(action, row, cleaning=False):
     if action == "delete":
         return history and not row.get("deleteLocked") and not row.get("active")
     raise ValueError(action)
-
-
-def deletable(rows):
-    return [row for row in rows if not row.get("deleteLocked")]
 
 
 def is_stale(row, now):

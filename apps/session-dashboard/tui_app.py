@@ -22,16 +22,16 @@ from tui_screens import (LABEL_MARKS, Confirm, Errors, FilterEditor, LabelEditor
 SESSION_REFRESH_SECONDS = 2
 USAGE_REFRESH_SECONDS = 15
 USAGE_STYLES = {"low": "green", "green": "green", "medium": "yellow", "high": "red"}
+METER_CELLS = 10
 STATUS_STYLES = {"waiting": "blue", "cli": "red", "idle": "yellow", "history": "bright_black"}
-BAR_WIDTH = 8
 KEYS = """\
 一覧
-  Enter     開く・再開（整理の画面では選択）
+  Enter     開く・再開
   n         新規起動
   d         右の端末の表示を閉じる（セッションは動き続ける）
   x / X     端末を終了 / 表示中の端末をまとめて終了
   t / e     ラベル編集 / 名前変更
-  Delete    削除（整理の画面では、選択した履歴を削除）
+  Delete    削除
   m         直近のユーザーメッセージ
   ↑↓ Home End PageUp PageDown  移動
 
@@ -43,11 +43,6 @@ KEYS = """\
   r         検索条件をリセット
   u         今すぐ更新
 
-セッションの整理
-  s         整理の画面を開く・戻る
-  Space / * 選択 / すべて選択（最大100件）
-  =         「最終更新から何日より古い」を変更
-
 その他
   !         エラー
   ?         この説明
@@ -55,6 +50,20 @@ KEYS = """\
   F10       いまの側を最大化・元に戻す
   q         画面を閉じる（セッションは動き続ける）
 """
+
+
+def meter_cells(percent):
+    """Cells of the meter for what is left: one per 10%, and at least one while anything is left."""
+    return max(1, int(percent / 10 + 0.5)) if percent > 0 else 0
+
+
+def short_countdown(countdown):
+    """Shorten the time until a reset, for example あと4日22時間 to 4d22h."""
+    if not countdown:
+        return ""
+    if countdown.endswith("未満"):
+        return "<1h"
+    return countdown.removeprefix("あと").replace("日", "d").replace("時間", "h")
 
 
 def help_text():
@@ -118,8 +127,6 @@ class Dashboard(App):
         Binding("f", "search", "検索"), Binding("o", "filters", "絞り込み"),
         Binding("a", "labels(True)", "全選択"), Binding("c", "labels(False)", "全解除"),
         Binding("g", "grouping", "グループ"), Binding("r", "reset", "リセット"), Binding("u", "refresh", "更新"),
-        Binding("s", "cleanup", "整理"), Binding("space", "toggle_selected", "選択"),
-        Binding("asterisk", "select_all", "すべて選択"), Binding("equals_sign", "days", "日数"),
         Binding("exclamation_mark", "errors", "エラー"), Binding("question_mark", "help", "説明"),
         Binding("escape", "to_list", "一覧へ"), Binding("q", "quit", "閉じる"),
     ]
@@ -131,9 +138,8 @@ class Dashboard(App):
         self.grouping = settings.get("grouping")
         if self.grouping not in model.GROUPINGS:
             self.grouping = ""
-        self.cleaning = False
         self.rows, self.terminals, self.limits = [], [], {}
-        self.selected, self.open_groups = set(), set()
+        self.open_groups = set()
         self.synced_at, self.loaded = None, False
         self.errors = {}
         self.sync_errors, self.usage_errors = {}, {}
@@ -259,7 +265,7 @@ class Dashboard(App):
     # ---- drawing ----
 
     def shown(self):
-        return model.visible(self.rows, self.filters, self.cleaning, self.now())
+        return model.visible(self.rows, self.filters)
 
     def draw_banner(self):
         for banner in self.query("#banner"):
@@ -273,43 +279,33 @@ class Dashboard(App):
 
     def draw_usage(self):
         text, now = Text(), self.now()
+        # One line per product, short enough for the list's pane.
         for provider, name in model.PROVIDERS.items():
-            info = self.limits.get(provider) or {}
-            windows = info.get("windows") or {}
-            observed = max([info.get("observedAt") or 0] + [(w or {}).get("observedAt") or 0 for w in windows.values()])
-            text.append(name, "bold")
-            if observed:
-                text.append(f"  最終取得 {time.strftime('%m/%d %H:%M', time.localtime(observed))}", "bright_black")
-            if provider in self.usage_errors or "connection" in self.usage_errors:
-                text.append("  取得エラー", "red")
-            text.append("\n")
+            windows = (self.limits.get(provider) or {}).get("windows") or {}
+            failed = provider in self.usage_errors or "connection" in self.usage_errors
+            short = name.split()[0]  # "Claude Code" does not fit beside two meters.
+            text.append(f"{short}{'!' if failed else ''}".ljust(7), "bold red" if failed else "bold")
             for duration in ("5h", "1w"):
                 window = model.usage_window(windows.get(duration), now)
-                text.append(f" {duration} ")
+                text.append(" 5h " if duration == "5h" else "  1w ")
+                countdown = short_countdown(window["countdown"])
                 if window["state"] == "available":
                     style = USAGE_STYLES[window["level"]]
-                    filled = round(min(100, window["used"]) / 100 * BAR_WIDTH)
-                    text.append("█" * filled, style)
-                    text.append("░" * (BAR_WIDTH - filled), "bright_black")
-                    text.append(" 残り ")
-                    text.append(f"{window['percent']:g}", f"bold {style}")
-                    text.append("%")
+                    filled = meter_cells(window["percent"])
+                    text.append("━" * filled, style)
+                    text.append("┄" * (METER_CELLS - filled), "bright_black")
+                    text.append(f" {window['percent']:.0f}%".ljust(5), f"bold {style}")
+                    text.append(f" {countdown}".ljust(5), "bright_black")
                 else:
-                    text.append("更新待ち" if window["state"] == "expired" else "残り未取得")
-                if window["reset"]:
-                    stamp = time.strftime("%m/%d %H:%M", time.localtime(window["reset"] / 1000))
-                    if window["countdown"]:
-                        text.append(f"  {window['countdown']}（{stamp}）", "bright_black")
-                    else:
-                        text.append(f"  前回のリセット予定 {stamp}", "bright_black")
-                text.append("\n")
+                    # As wide as a meter, so that the next window stays in its column (these are 2 cells each).
+                    note = "更新待ち" if window["state"] == "expired" else "未取得"
+                    text.append(note + " " * (METER_CELLS + 10 - 2 * len(note)))
+            text.append("\n")
         text.rstrip()
         self.query_one("#usage", Static).update(text)
 
     def row_text(self, row, now):
         text = Text()
-        if self.cleaning:
-            text.append("[x] " if model.key_for(row) in self.selected else "[ ] ")
         place = model.place_for(row)
         text.append({"browser": "● ", "cli": "○ ", "stopped": "  "}[place])
         icon, status, category, _ = model.STATUSES.get(row["status"], ("?", row["status"], "history", ""))
@@ -317,7 +313,7 @@ class Dashboard(App):
         text.append("Cl " if row["provider"] == "claude" else "Cx ", "magenta" if row["provider"] == "claude" else "cyan")
         text.append("".join(LABEL_MARKS.get(label, "") for label in row["labels"]))
         text.append(" ".join(str(row["title"]).split()), "bold")
-        text.append("\n      " if self.cleaning else "\n  ")
+        text.append("\n  ")
         # The line is cut at the right edge, so what must be seen comes before the folder and the branch.
         if self.duplicated(row):
             text.append("[二重起動] ", "bold red")
@@ -327,9 +323,7 @@ class Dashboard(App):
                 text.append(f"[{flag}] ", "yellow")
         facts = []
         elapsed = model.elapsed_days(row, now)
-        if self.cleaning:
-            facts.append(f"最終更新から {int((now - row['updated']) // model.DAY)} 日経過")
-        elif elapsed is not None:
+        if elapsed is not None:
             facts.append(f"{elapsed}日経過")
         if row.get("memoryKb"):
             facts.append(model.format_memory(row["memoryKb"]))
@@ -368,21 +362,18 @@ class Dashboard(App):
                 listing.scroll_to(y=offset, animate=False)
                 listing.scroll_to_highlight()
         memory = sum(row.get("memoryKb") or 0 for row in rows)
-        parts = [("セッションの整理（{}日より古い）".format(self.filters.days) if self.cleaning else "一覧"),
-                 f"{len(rows)} 件"]
+        parts = ["一覧", f"{len(rows)} 件"]
         if memory:
             parts.append("合計 " + model.format_memory(memory))
         if self.grouping:
             parts.append(model.GROUPINGS[self.grouping] + "別")
         if (self.filters.providers != set(model.PROVIDERS) or self.filters.labels != set(model.LABELS)
-                or (not self.cleaning and self.filters.places != set(model.PLACES))):
+                or self.filters.places != set(model.PLACES)):
             parts.append("絞り込み中")
-        if self.cleaning and self.selected:
-            parts.append(f"選択 {len(self.selected)} 件")
         parts.append(time.strftime("%H:%M:%S", time.localtime(self.synced_at / 1000)) + " 更新"
                      if self.synced_at else "更新できませんでした" if self.loaded or self.errors else "読み込み中…")
         if not rows and self.loaded:
-            parts.append("削除候補はありません" if self.cleaning else "表示するセッションはありません")
+            parts.append("表示するセッションはありません")
         self.query_one("#summary", Static).update(Text(" · ".join(parts)))
         self.draw_detail()
 
@@ -463,16 +454,12 @@ class Dashboard(App):
             self.open_groups ^= {value}
             self.draw()
         elif kind == "row":
-            if self.cleaning:
-                self.action_toggle_selected()
-            else:
-                self.open_session(value)
+            self.open_session(value)
 
     @on(Input.Changed, "#search")
     def searched(self, event):
         if event.value != self.filters.query:
             self.filters.query = event.value
-            self.selected.clear()
             self.draw()
 
     @on(Input.Submitted, "#search")
@@ -494,8 +481,8 @@ class Dashboard(App):
         row = self.current_row()
         if row is None:
             return None
-        if not model.can(action, row, self.cleaning):
-            self.refuse("整理の画面では使えません。" if self.cleaning else message)
+        if not model.can(action, row):
+            self.refuse(message)
             return None
         return row
 
@@ -534,8 +521,6 @@ class Dashboard(App):
         self.draw()
 
     def filters_changed(self):
-        # Rows that a filter hides must not stay selected.
-        self.selected.clear()
         self.open_groups.clear()
         self.draw()
 
@@ -556,40 +541,7 @@ class Dashboard(App):
                 setattr(self.filters, name, values)
             self.filters_changed()
 
-        self.push_screen(FilterEditor(self.filters, self.rows, self.cleaning), apply)
-
-    def action_cleanup(self):
-        self.cleaning = not self.cleaning
-        self.host.zoom(self.cleaning)
-        self.filters_changed()
-
-    @work
-    async def action_days(self):
-        if not self.cleaning:
-            return
-        value = await self.push_screen_wait(Prompt("最終更新から何日より古い履歴を対象にしますか（1〜3650）",
-                                                   str(self.filters.days), 4))
-        if value is None:
-            return
-        if not (value.isdecimal() and 1 <= int(value) <= 3650):
-            self.refuse("1〜3650 の日数を入力してください。")
-            return
-        self.filters.days = int(value)
-        self.selected.clear()
-        self.draw()
-
-    def action_toggle_selected(self):
-        row = self.current_row()
-        if self.cleaning and row is not None:
-            self.selected ^= {model.key_for(row)}
-            self.draw()
-
-    def action_select_all(self):
-        if not self.cleaning:
-            return
-        keys = {model.key_for(row) for row in self.shown()[:model.BATCH_LIMIT]}
-        self.selected = set() if keys <= self.selected else keys
-        self.draw()
+        self.push_screen(FilterEditor(self.filters, self.rows), apply)
 
     @work
     async def action_messages(self):
@@ -614,9 +566,6 @@ class Dashboard(App):
             results = None
         if results is not None:
             failed = [result for result in results if not result["ok"]]
-            for result in results:
-                if result["ok"]:
-                    self.selected.discard((result["provider"], result["id"]))
             for result in failed:
                 title = next((row["title"] for row in rows if model.key_for(row) == model.key_for(result)),
                              result["id"])
@@ -645,23 +594,13 @@ class Dashboard(App):
 
     @work
     async def action_delete(self):
-        if self.cleaning:
-            rows = model.deletable([row for row in self.shown() if model.key_for(row) in self.selected])
-            if not rows:
-                self.refuse("削除できる履歴が選択されていません。")
-                return
-            if len(rows) > model.BATCH_LIMIT:
-                self.report("履歴の削除", f"一度に削除できるのは {model.BATCH_LIMIT} 件です。", reveal=True)
-                return
-        else:
-            row = self.allowed("delete", "起動中、削除ロック中、または会話履歴のないセッションは削除できません。")
-            if row is None:
-                return
-            rows = [row]
-        body = "選択した履歴と、関連するサブエージェントの履歴を完全に削除します。\n\n" + "\n".join(
-            f"・{model.PROVIDERS[row['provider']]} · {row['title']}" for row in rows)
+        row = self.allowed("delete", "起動中、削除ロック中、または会話履歴のないセッションは削除できません。")
+        if row is None:
+            return
+        body = ("この履歴と、関連するサブエージェントの履歴を完全に削除します。\n\n"
+                f"・{model.PROVIDERS[row['provider']]} · {row['title']}")
         if await self.push_screen_wait(Confirm("履歴を完全に削除", body, "完全に削除", danger=True)):
-            await self.act("delete", rows)
+            await self.act("delete", [row])
 
     async def end_terminals(self, rows):
         if not rows:
@@ -694,8 +633,7 @@ class Dashboard(App):
 
     @work
     async def action_stop_visible(self):
-        if not self.cleaning:
-            await self.end_terminals([row for row in self.shown() if row.get("terminal")])
+        await self.end_terminals([row for row in self.shown() if row.get("terminal")])
 
     @work
     async def open_session(self, row):

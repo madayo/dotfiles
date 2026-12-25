@@ -48,10 +48,7 @@ case "${1:-up}" in
       exit 1
     }
     install -d -m 700 "$SESSION_DASHBOARD_STATE_DIR"
-    command -v tmux >/dev/null || echo "tmux が見つかりません。ブラウザ内の端末は使えません。" >&2
-    # The terminal API can run commands on the host, so the browser needs this token (see app.py).
-    token_file="$SESSION_DASHBOARD_STATE_DIR/terminal-token"
-    [ -s "$token_file" ] || (umask 077 && python3 -c 'import secrets; print(secrets.token_urlsafe(32))' > "$token_file")
+    command -v tmux >/dev/null || echo "tmux が見つかりません。端末版は使えません。" >&2
     export PYTHONPATH="$app_dir:$apps_dir${PYTHONPATH:+:$PYTHONPATH}"
     started_bridge=0
     if ! bridge_ready; then
@@ -73,8 +70,6 @@ case "${1:-up}" in
       exit 1
     fi
     printf 'http://127.0.0.1:%s/\n' "$SESSION_DASHBOARD_PORT"
-    printf 'ブラウザの端末を使うには、次の URL を一度開く（トークン付き。他人に見せない）:\nhttp://127.0.0.1:%s/session-dashboard/api/login?token=%s\n' \
-      "$SESSION_DASHBOARD_PORT" "$(cat "$token_file")"
     ;;
   down)
     "${compose[@]}" down

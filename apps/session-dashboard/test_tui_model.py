@@ -28,29 +28,22 @@ class FilterTest(unittest.TestCase):
     def test_order_is_attention_first_and_stable(self):
         rows = [row(id="old"), row(id="idle", status="idle"), row(id="busy", status="processing"),
                 row(id="ask", status="permission"), row(id="old2")]
-        self.assertEqual(ids(model.visible(rows, model.Filters(), False, NOW)),
+        self.assertEqual(ids(model.visible(rows, model.Filters())),
                          ["ask", "busy", "idle", "old", "old2"])
 
     def test_search_provider_and_place(self):
         rows = [row(id="x", branch="Feature/CSV"), row(id="y", provider="codex"),
                 row(id="z", terminal="t", status="idle")]
-        self.assertEqual(ids(model.visible(rows, model.Filters(query=" feature/csv "), False, NOW)), ["x"])
-        self.assertEqual(ids(model.visible(rows, model.Filters(providers={"codex"}), False, NOW)), ["y"])
-        self.assertEqual(ids(model.visible(rows, model.Filters(places={"browser"}), False, NOW)), ["z"])
+        self.assertEqual(ids(model.visible(rows, model.Filters(query=" feature/csv "))), ["x"])
+        self.assertEqual(ids(model.visible(rows, model.Filters(providers={"codex"}))), ["y"])
+        self.assertEqual(ids(model.visible(rows, model.Filters(places={"browser"}))), ["z"])
 
     def test_unlabeled_rows_need_every_label(self):
         rows = [row(id="none"), row(id="arch", labels=["archive"]),
                 row(id="both", labels=["archive", "needs_check"])]
         some = model.Filters(labels=set(model.LABELS) - {"archive"})
-        self.assertEqual(ids(model.visible(rows, some, False, NOW)), ["both"])
-        self.assertEqual(model.visible(rows, model.Filters(labels=set()), False, NOW), [])
-
-    def test_cleanup_candidates(self):
-        rows = [row(id="old"), row(id="new", updated=NOW - model.DAY), row(id="open", active=True),
-                row(id="unsaved", historyAvailable=False)]
-        # The place filter does not apply while cleaning up.
-        self.assertEqual(ids(model.visible(rows, model.Filters(places=set()), True, NOW)), ["old"])
-        self.assertEqual(model.visible(rows, model.Filters(days=0), True, NOW), [])
+        self.assertEqual(ids(model.visible(rows, some)), ["both"])
+        self.assertEqual(model.visible(rows, model.Filters(labels=set())), [])
 
     def test_groups_follow_their_newest_row(self):
         rows = [row(id="a", project="/a"), row(id="b", project="/b", updated=NOW), row(id="c", project="")]
@@ -66,7 +59,6 @@ class RowTest(unittest.TestCase):
         self.assertFalse(model.can("terminal", row(active=True)))
         self.assertTrue(model.can("terminal", row(active=True, terminal="t")))
         self.assertFalse(model.can("rename", row(historyAvailable=False)))
-        self.assertFalse(model.can("label", row(), cleaning=True))
 
     def test_formats(self):
         self.assertEqual(model.format_memory(512 * 1024), "512 MB")

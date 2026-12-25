@@ -3,7 +3,7 @@
 const $ = (id) => document.getElementById(id);
 // 一覧の絞り込みは、起動している場所で分ける。状態（処理中など）は、行のバッジと並び順に使う。
 const placeCategories = {
-  browser: {label: "起動中(ブラウザ)"},
+  browser: {label: "起動中(ダッシュボード)"},
   cli: {label: "起動中(CLI)"},
   stopped: {label: "未起動"},
 };
@@ -21,7 +21,7 @@ const statusInfo = {
   idle: ["❯", "入力待ち", "idle", "AI の応答が終わり、CUI で次の指示を待っています。"],
   history_only: ["▤", "未起動", "history", "CLI で起動していないセッションです。ローカル履歴から確認できます。"],
   terminal_starting: ["◷", "起動中", "waiting", "端末で起動しています。セッションの情報を取得できるまで、少しお待ちください。"],
-  terminal_exited: ["■", "終了済み", "cli", "端末の CLI が終了しました。出力を確認して、端末を終了してください。"],
+  terminal_exited: ["■", "終了済み", "cli", "端末の CLI が終了しました。端末版の画面で出力を確認して、端末を終了してください。"],
   history_pending: ["▤", "履歴未保存", "history", "CUI で開いていないセッションで、会話履歴はまだ保存されていません。保存されると履歴の操作が使えます。"],
 };
 // 未読・既読の印は今は表示しないが、statusInfo と同じ形で再利用できるよう残す。
@@ -34,7 +34,7 @@ const hiddenActions = new Set(["read"]);
 // 人が手で付けるラベル。並び順が表示順になる。
 // app.py の SESSION_LABELS と同じキーと順序に揃える（片方だけ変えると、知らないラベルで描画が止まる）。
 const sessionLabels = {
-  delete_planned: ["🗑️", "削除予定", "もう使わないセッションです。整理のときに削除します。"],
+  delete_planned: ["🗑️", "削除予定", "もう使わないセッションです。あとで削除します。"],
   release_waiting: ["⭐", "リリース待ち", "マージ済みで、デプロイやリリースを待っています。"],
   reply_waiting: ["💬", "返信待ち", "レビュアーや依頼者など、人からの返事を待っています。"],
   order_waiting: ["⏳", "順序待ち", "先に片付ける別の作業が終わるまで止めています。"],
@@ -53,9 +53,6 @@ const usageLevels = [
   {id: "high", min: 80, color: "赤"},
 ];
 const actionInfo = {
-  stop: ["端末を終了", "M6 6h12v12H6z"],
-  terminal: ["端末で開く", "M4 5h16v14H4zM8 10l3 2-3 2M13 15h3"],
-  resume: ["端末で再開", "M7 4l13 8-13 8z"],
   read: ["既読にする", "M5 12l4 4L19 6"],
   label: ["ラベル", "M3 3h8l10 10-8 8L3 11zM7.5 7.5h.01"],
   rename: ["名前変更", "M15 5l4 4M4 16L16.5 3.5a2 2 0 0 1 3 3L7 19l-4 1 1-4z"],
@@ -63,9 +60,6 @@ const actionInfo = {
   locked: ["削除ロック中", "M5 10h14v11H5zM8 10V7a4 4 0 0 1 8 0v3M12 14v3"],
 };
 const actionDescriptions = {
-  stop: "ブラウザの端末で動いているセッションを終了します。実行中の処理も止まり、再開するときは会話を読み込み直します。",
-  terminal: "このセッションを動かしている端末を、右の画面に表示します。",
-  resume: "履歴のセッションを、端末で再開します。会話を読み込み直すため、トークンを使います。",
   read: "最新の返信を確認済みにします。",
   label: "セッションにラベルを付けたり外したりします。",
   rename: "セッション名を変更します。",
@@ -78,7 +72,6 @@ const projectIcons = {
 };
 const hour = 3_600_000;
 const day = 24 * hour;
-const batchLimit = 100;
 const shortcutDoublePressMs = 700;
 const shortcutWaitMs = 2000;
 const dateFormat = new Intl.DateTimeFormat("ja-JP", {dateStyle: "short", timeStyle: "short"});
@@ -88,8 +81,6 @@ const usageDateFormat = new Intl.DateTimeFormat("ja-JP", {month: "numeric", day:
 const usagePercentFormat = new Intl.NumberFormat("ja-JP", {maximumFractionDigits: 1, roundingMode: "trunc"});
 const keyFor = (row) => JSON.stringify([row.provider, row.id]);
 let snapshot = [];
-let cleaningUp = false;
-let selected = new Set();
 let pendingDialog;
 let firstSemicolonAt;
 let searchShortcutTimeout;
@@ -98,13 +89,6 @@ let detailsRequest;
 let detailsRow;
 let detailsTrigger;
 const staleIdleMs = 2 * hour;
-let terminals = [];
-let terminalView = null;
-let terminalAuthorized = true;
-let terminalStarting = false;
-const launchCwdStorageKey = "session-dashboard:launch-cwd";
-const splitWidthStorageKey = "session-dashboard:split-width";
-const busyStatuses = new Set(["processing", "permission", "awaiting_choice"]);
 const messagePreviews = new Map();
 const openErrors = new Map();
 const openGroups = new Set();
@@ -153,7 +137,7 @@ function lineIcon(shape, className) {
 
 function actionButton(action, handler) {
   const [label, shape] = actionInfo[action];
-  const control = button(undefined, handler, action === "delete" || action === "stop" ? "icon-action danger" : "icon-action");
+  const control = button(undefined, handler, action === "delete" ? "icon-action danger" : "icon-action");
   control.title = label;
   control.setAttribute("aria-label", label);
   control.append(lineIcon(shape));
@@ -227,7 +211,7 @@ function showToast(text) {
   setTimeout(() => toast.remove(), 3500);
 }
 
-// 起動している場所。ダッシュボードの端末があればブラウザ、起動中の状態ならCLI、それ以外は未起動。
+// 起動している場所。ダッシュボードの端末があればダッシュボード、起動中の状態ならCLI、それ以外は未起動。
 const runningStatuses = new Set(["processing", "permission", "awaiting_choice", "idle", "terminal_starting", "terminal_exited"]);
 function placeFor(row) {
   if (row.terminal) return "browser";
@@ -246,8 +230,6 @@ function visible(rows) {
   const enabledProviders = new Set([...providerFilters].map((input) => input.value));
   const enabledPlaces = new Set(placeOptions.filter((input) => input.checked).map((input) => input.value));
   const enabledLabels = new Set(labelOptions.filter((input) => input.checked).map((input) => input.value));
-  const now = Date.now();
-  const days = Number($("days").value);
   const matches = rows.filter((row) => {
     if (!enabledProviders.has(row.provider)) return false;
     if (query && ![row.title, row.project, row.branch, row.id].some(
@@ -256,13 +238,10 @@ function visible(rows) {
     // ラベルのない行は、全ラベルにチェックがあるときだけ表示する。
     if (row.labels.length ? !row.labels.some((label) => enabledLabels.has(label))
       : enabledLabels.size < labelOptions.length) return false;
-    if (cleaningUp) return $("days").validity.valid && days > 0 &&
-      row.historyAvailable && !row.active && row.updated > 0 &&
-      row.updated < now - days * day;
     return enabledPlaces.has(placeFor(row));
   });
   // 同じ順位の中は、サーバーが返した順（最終更新の新しい順）のまま。
-  if (!cleaningUp) matches.sort((a, b) => attentionRank(a) - attentionRank(b));
+  matches.sort((a, b) => attentionRank(a) - attentionRank(b));
   return matches;
 }
 
@@ -564,20 +543,6 @@ function timestampLine(label, value) {
 function rowNode(row) {
   const tr = node("tr");
   tr.dataset.key = keyFor(row);
-  if (cleaningUp) {
-    const checkCell = node("td", undefined, "select-cell");
-    const check = node("input");
-    check.type = "checkbox";
-    check.checked = selected.has(keyFor(row));
-    check.setAttribute("aria-label", row.title + " を選択");
-    check.addEventListener("change", () => {
-      if (check.checked) selected.add(keyFor(row));
-      else selected.delete(keyFor(row));
-      updateSelection(visible(snapshot));
-    });
-    checkCell.append(check);
-    tr.append(checkCell);
-  }
   // セッションの情報は1つの欄に、状態と日時と操作・タイトル・パスとブランチ・本文の段に分けて積む。
   const session = node("td");
   const top = node("div", undefined, "row-top");
@@ -585,8 +550,8 @@ function rowNode(row) {
   info.append(labelBadge(row.provider, true), stateBadge(row.status));
   const place = placeFor(row);
   if (place !== "stopped") {
-    const chip = node("span", place === "browser" ? "ブラウザ" : "CLI", `session-place ${place}`);
-    chip.title = place === "browser" ? "このダッシュボードの端末で動いています。" : "Windows Terminal などの CLI で動いています。";
+    const chip = node("span", place === "browser" ? "ダッシュボード" : "CLI", `session-place ${place}`);
+    chip.title = place === "browser" ? "このダッシュボードの端末版で動いています。" : "Windows Terminal などの CLI で動いています。";
     info.append(chip);
   }
   if (row.status === "idle" && row.updated > 0 && Date.now() - row.updated >= staleIdleMs) {
@@ -633,13 +598,12 @@ function rowNode(row) {
     previewRows.set(previews, row);
     session.append(previews);
   }
-  if (cleaningUp) session.append(node("p", `最終更新から ${Math.floor((Date.now() - row.updated) / day)} 日経過`, "project"));
   // 操作を常に同じ位置に並べ、使えない操作は押せない状態で表示する。
   const history = row.historyAvailable;
-  const labelAction = actionButton("label", () => openDialog("label", [row]));
-  labelAction.disabled = !history || cleaningUp;
-  const rename = actionButton("rename", () => openDialog("rename", [row]));
-  rename.disabled = !history || cleaningUp;
+  const labelAction = actionButton("label", () => openDialog("label", row));
+  labelAction.disabled = !history;
+  const rename = actionButton("rename", () => openDialog("rename", row));
+  rename.disabled = !history;
   let removal;
   if (history && row.deleteLocked) {
     removal = actionButton("locked", openIconHelp);
@@ -648,49 +612,19 @@ function rowNode(row) {
     removal.setAttribute("aria-label", "削除ロック中。アイコンの説明を開く");
     removal.setAttribute("aria-haspopup", "dialog");
   } else {
-    removal = actionButton("delete", () => openDialog("delete", [row]));
+    removal = actionButton("delete", () => openDialog("delete", row));
     removal.disabled = !history || row.active;
   }
-  const terminalAction = row.terminal ?
-    actionButton("terminal", () => openTerminal(row.terminal)) :
-    actionButton("resume", () => startTerminal({provider: row.provider, resume: row.id}));
-  terminalAction.disabled = cleaningUp || !terminalAuthorized || (!row.terminal && (!history || row.active));
-  if (terminalAction.disabled && !cleaningUp) {
-    terminalAction.title = terminalAuthorized ?
-      "端末で開いているセッションだけ、ここから表示できます。" : "端末を使うには、up が表示するトークン付きの URL を開いてください。";
-  }
-  const stopAction = actionButton("stop", () => endTerminals([row.terminal]));
-  stopAction.disabled = cleaningUp || !terminalAuthorized || !row.terminal;
-  if (stopAction.disabled && !cleaningUp) {
-    stopAction.title = terminalAuthorized ?
-      "ブラウザの端末で動いているセッションだけ、ここから終了できます。" : "端末を使うには、up が表示するトークン付きの URL を開いてください。";
-  }
-  group.append(terminalAction, stopAction, labelAction, rename, removal);
+  group.append(labelAction, rename, removal);
   tr.append(session);
   return tr;
-}
-
-function selectedForAction(rows, action) {
-  return rows.filter((row) => selected.has(keyFor(row)) && (action !== "delete" || !row.deleteLocked));
-}
-
-function updateSelection(rows) {
-  const count = rows.filter((row) => selected.has(keyFor(row))).length;
-  for (const button of $("cleanup-actions").querySelectorAll("button")) {
-    const [label] = actionInfo[button.dataset.action];
-    const eligible = selectedForAction(rows, button.dataset.action).length;
-    button.disabled = !eligible;
-    button.textContent = eligible ? `${eligible} 件の履歴を${label}` : `選択した履歴を${label}`;
-  }
-  $("select-all").checked = rows.length > 0 && count === rows.length;
-  $("select-all").indeterminate = count > 0 && count < rows.length;
 }
 
 function calendarDay(date) {
   return Date.UTC(date.getFullYear(), date.getMonth(), date.getDate()) / day;
 }
 
-function renderRows(rows, columns) {
+function renderRows(rows) {
   const grouping = $("grouping").value;
   if (!grouping) return rows.map(rowNode);
 
@@ -716,7 +650,6 @@ function renderRows(rows, columns) {
     const heading = node("tr", undefined, "group-heading");
     heading.dataset.groupKey = label;
     const cell = node("th");
-    cell.colSpan = columns;
     const toggle = button(undefined, () => {
       if (expanded) openGroups.delete(label);
       else openGroups.add(label);
@@ -739,7 +672,6 @@ function renderRows(rows, columns) {
 function render() {
   previewObserver.disconnect();
   const rows = visible(snapshot);
-  $("age-filter").hidden = $("cleanup-actions").hidden = !cleaningUp;
   const resultCount = $("result-count");
   const memoryTotal = rows.reduce((sum, row) => sum + (row.memoryKb || 0), 0);
   const countLabel = `表示件数 ${rows.length.toLocaleString("ja-JP")} 件` +
@@ -748,10 +680,6 @@ function render() {
   for (const [category, count] of categoryCounts) {
     count.textContent = snapshot.filter((row) => placeFor(row) === category).length;
   }
-  const endable = rows.filter((row) => row.terminal).length;
-  const endVisible = $("end-visible-terminals");
-  endVisible.hidden = cleaningUp || !terminalAuthorized || endable === 0;
-  endVisible.textContent = `表示中のブラウザ端末 ${endable} 件を終了`;
   for (const [label, count] of labelCounts) {
     count.textContent = snapshot.filter((row) => row.labels.includes(label)).length;
   }
@@ -761,9 +689,9 @@ function render() {
   const focusKey = focusRow?.dataset.key;
   const focusGroup = focusRow?.dataset.groupKey;
   const focusPreview = focused?.matches(".message-preview");
-  const actionSelector = "button:not(.message-preview),input";
+  const actionSelector = "button:not(.message-preview)";
   const focusIndex = focusRow ? [...focusRow.querySelectorAll(actionSelector)].indexOf(focused) : -1;
-  const next = renderRows(rows, cleaningUp ? 2 : 1);
+  const next = renderRows(rows);
   list.replaceChildren(...next);
   for (const container of list.querySelectorAll(".message-previews")) {
     const row = previewRows.get(container);
@@ -787,8 +715,7 @@ function render() {
     control?.focus({preventScroll: true});
   }
   $("empty").hidden = rows.length > 0;
-  $("empty").textContent = cleaningUp ? "削除候補はありません。" : "表示するセッションはありません。";
-  updateSelection(rows);
+  $("empty").textContent = "表示するセッションはありません。";
 }
 
 async function fetchJson(path, options) {
@@ -848,18 +775,8 @@ async function refresh(force = false, notify = false) {
   loading = true;
   $("refresh").setAttribute("aria-disabled", "true");
   try {
-    // 端末の一覧は、要求のたびにサーバーが取り直す。この時計（ブラウザ）だけで、画面を開いたあとの要求かを判断する。
-    const requestedAt = Date.now();
     const data = await fetchJson("api/sessions" + (force ? "?refresh=1" : ""));
     snapshot = data.sessions;
-    terminalAuthorized = data.terminalAuthorized !== false;
-    // 一覧を取得できなかったとき（null）は、端末が0件になったとは扱わない。
-    if (Array.isArray(data.terminals)) {
-      terminals = data.terminals;
-      renderTerminals(requestedAt);
-    } else {
-      renderTerminals();
-    }
     const openKeys = new Set(snapshot.map(keyFor));
     for (const key of messagePreviews.keys()) {
       if (notify || !openKeys.has(key)) messagePreviews.delete(key);
@@ -877,25 +794,25 @@ async function refresh(force = false, notify = false) {
   }
 }
 
-function openDialog(action, rows) {
+function openDialog(action, row) {
   cancelSearchShortcut();
   const deleting = action === "delete";
   const labeling = action === "label";
-  pendingDialog = {action, rows};
+  pendingDialog = {action, row};
   $("dialog-title").textContent = deleting ? "履歴を完全に削除" : labeling ? "ラベルを編集" : "セッション名を変更";
   $("dialog-message").textContent = deleting ?
-    "選択した履歴と、関連するサブエージェントの履歴を完全に削除します。" : rows[0].title;
+    "この履歴と、関連するサブエージェントの履歴を完全に削除します。" : row.title;
   $("dialog-sessions").hidden = !deleting;
-  $("dialog-sessions").replaceChildren(...rows.map((row) => node("li", providers[row.provider][0] + " · " + row.title)));
+  $("dialog-sessions").replaceChildren(node("li", providers[row.provider][0] + " · " + row.title));
   $("title-label").hidden = action !== "rename";
-  $("title-input").value = rows[0].title;
+  $("title-input").value = row.title;
   $("label-choices").hidden = !labeling;
   $("label-choice-list").replaceChildren(...Object.entries(sessionLabels).map(([label, [emoji, name, description]]) => {
     const choice = node("label", undefined, "label-choice");
     const input = node("input");
     input.type = "checkbox";
     input.value = label;
-    input.checked = rows[0].labels.includes(label);
+    input.checked = row.labels.includes(label);
     const text = node("span", undefined, "label-choice-text");
     text.append(node("span", `${emoji} ${name}`, "label-choice-name"), node("span", description, "label-choice-note"));
     choice.append(input, text);
@@ -909,24 +826,16 @@ function openDialog(action, rows) {
   else if (deleting) $("cancel").focus();
 }
 
-async function act(action, rows, value) {
+async function act(action, row, value) {
   try {
+    const {provider, id, updated, replyId} = row;
     const data = await fetchJson("api/actions", {
       method: "POST", headers: {"Content-Type": "application/json"},
-      body: JSON.stringify({action, items: rows.map(({provider, id, updated, replyId}) => (
-        {provider, id, updated, replyId})), value}),
+      body: JSON.stringify({action, items: [{provider, id, updated, replyId}], value}),
     });
-    for (const result of data.results) {
-      if (result.ok) selected.delete(keyFor(result));
-      else {
-        const row = rows.find((item) => keyFor(item) === keyFor(result));
-        showError("セッション操作 · " + (row?.title || result.id), result.error, true);
-      }
-    }
-    if (data.results.every((result) => result.ok)) {
-      const completed = action === "delete";
-      showToast(completed ? `${rows.length} 件の履歴を${actionInfo[action][0]}しました。` : "更新しました。");
-    }
+    const [result] = data.results;
+    if (!result.ok) showError("セッション操作 · " + row.title, result.error, true);
+    else showToast(action === "delete" ? "履歴を削除しました。" : "更新しました。");
   } catch (error) {
     showError("セッション操作", error.message, true);
   }
@@ -982,7 +891,6 @@ function resetFilters() {
   updateAllPlaces();
   placeFilters.scrollLeft = 0;
   openGroups.clear();
-  selected.clear();
   rememberGrouping($("grouping").value);
   render();
 }
@@ -996,17 +904,6 @@ function cancelSearchShortcut() {
   $("search-shortcut-status").textContent = "";
 }
 
-$("cleanup-view").addEventListener("click", (event) => {
-  cleaningUp = !cleaningUp;
-  const control = event.currentTarget;
-  control.textContent = cleaningUp ? "一覧に戻る" : "セッションの整理";
-  control.toggleAttribute("data-cleanup-active", cleaningUp);
-  placeFilters.disabled = cleaningUp;
-  $("heading").textContent = cleaningUp ? "セッションの整理" : "セッション一覧";
-  openGroups.clear();
-  selected.clear();
-  render();
-});
 placeFilters.addEventListener("change", (event) => {
   if (event.target === allPlaces) {
     for (const input of placeOptions) input.checked = allPlaces.checked;
@@ -1016,8 +913,6 @@ placeFilters.addEventListener("change", (event) => {
   render();
 });
 function labelFiltersChanged() {
-  // ほかの絞り込みと同じく、隠れた行の選択を残さない。
-  selected.clear();
   openGroups.clear();
   render();
 }
@@ -1050,8 +945,8 @@ for (const [provider, [name]] of Object.entries(providers)) {
   option.append(input, labelBadge(provider, true));
   $("provider-filters").append(option);
 }
-for (const id of ["search", "provider-filters", "days"]) {
-  $(id).addEventListener("input", () => { selected.clear(); render(); });
+for (const id of ["search", "provider-filters"]) {
+  $(id).addEventListener("input", render);
 }
 $("grouping").addEventListener("change", (event) => {
   openGroups.clear();
@@ -1076,8 +971,6 @@ scrollTopButton.addEventListener("blur", () => { if (document.hasFocus()) update
 window.addEventListener("scroll", updateScrollTopButton, {passive: true});
 updateScrollTopButton();
 document.addEventListener("keydown", (event) => {
-  // The terminal passes every key to the CLI, including Escape and `;`.
-  if (event.target instanceof Element && event.target.closest("#terminal-panel")) return;
   if (event.repeat) return;
   if (event.defaultPrevented || event.isComposing || event.key === "Process" ||
       event.ctrlKey || event.altKey || event.shiftKey || event.metaKey ||
@@ -1128,21 +1021,6 @@ document.addEventListener("keydown", (event) => {
 document.addEventListener("compositionstart", cancelSearchShortcut);
 document.addEventListener("pointerdown", cancelSearchShortcut);
 window.addEventListener("blur", cancelSearchShortcut);
-$("select-all").addEventListener("change", () => {
-  selected = new Set($("select-all").checked ? visible(snapshot).slice(0, batchLimit).map(keyFor) : []);
-  render();
-});
-$("cleanup-actions").addEventListener("click", (event) => {
-  const button = event.target.closest("button[data-action]");
-  if (!button) return;
-  const action = button.dataset.action;
-  const [label] = actionInfo[action];
-  const rows = selectedForAction(visible(snapshot), action);
-  if (rows.length > batchLimit) {
-    return showError(`履歴の${label}`, `一度に${label}できるのは ${batchLimit} 件です。`, true);
-  }
-  if (rows.length) openDialog(action, rows);
-});
 $("refresh").addEventListener("click", () => {
   if (loading) return;
   refresh(true, true);
@@ -1175,18 +1053,16 @@ $("details-dialog").addEventListener("close", () => {
   detailsTrigger = undefined;
 });
 $("cancel").addEventListener("click", () => $("dialog").close());
-$("end-cancel").addEventListener("click", () => $("end-dialog").close());
 $("dialog-form").addEventListener("submit", (event) => {
   event.preventDefault();
-  const {action, rows} = pendingDialog;
+  const {action, row} = pendingDialog;
   const value = action === "rename" ? $("title-input").value.trim() :
     action === "label" ? [...$("label-choices").querySelectorAll("input:checked")].map((input) => input.value) : undefined;
   if (action === "rename" && !value) return $("title-input").focus();
   $("dialog").close();
-  act(action, rows, value);
+  act(action, row, value);
 });
 document.addEventListener("visibilitychange", () => {
-  setTerminalPaused(document.hidden);
   if (document.hidden) {
     cancelSearchShortcut();
     return;
@@ -1217,480 +1093,11 @@ try {
   // Grouping starts off when browser storage is unavailable.
 }
 
-// ---- 端末 ----
 function formatMemory(kib) {
   const mib = kib / 1024;
   return mib >= 1024 ? `${(mib / 1024).toFixed(1)} GB` : `${Math.round(mib)} MB`;
 }
 
-function terminalRow(item) {
-  return item.session ? snapshot.find((candidate) => candidate.provider === item.session[0] && candidate.id === item.session[1]) : undefined;
-}
-
-function terminalTitleText(item) {
-  if (item.exited != null) return `（終了済み・コード ${item.exited}）`;
-  const folder = item.cwd.split("/").filter(Boolean).pop() || item.cwd;
-  return terminalRow(item)?.title ?? (folder || "起動中");
-}
-
-function terminalTitle(item) {
-  return `${providers[item.provider][0]} · ${terminalTitleText(item)}`;
-}
-
-// 右の画面の題名。製品はロゴ付きで出し、題名は、使える幅いっぱいに出して、はみ出した分は省く。
-function setTerminalTitle(provider, text) {
-  const title = $("terminal-title");
-  if (title.dataset.provider === provider && title.dataset.text === text) return;
-  title.dataset.provider = provider;
-  title.dataset.text = text;
-  const label = node("span", text, "terminal-title-text");
-  title.title = `${providers[provider][0]} · ${text}`;
-  title.replaceChildren(labelBadge(provider), label);
-}
-
-// 終了の確認。ブラウザ標準の confirm() は、ブラウザの設定や状態で表示されず、何も起きないことがあるため、ページ内のダイアログを使う。
-let endDialogOpen = false;
-function confirmEnd(items, busy) {
-  if (endDialogOpen) return Promise.resolve(false);
-  endDialogOpen = true;
-  const dialog = $("end-dialog");
-  $("end-message").textContent = items.length === 1 ? "この端末のセッションを終了します。" : `${items.length} 件の端末のセッションを終了します。`;
-  $("end-sessions").replaceChildren(...items.map((item) => node("li", terminalTitle(item))));
-  $("end-busy").hidden = busy === 0;
-  $("end-busy").textContent = `うち ${busy} 件は、処理中または対応待ちです。`;
-  dialog.returnValue = "";
-  return new Promise((resolve) => {
-    dialog.addEventListener("close", () => {
-      endDialogOpen = false;
-      resolve(dialog.returnValue === "end");
-    }, {once: true});
-    dialog.showModal();
-    $("end-cancel").focus();
-  });
-}
-
-// 端末を終了する。確認のあと、1つずつ終了を要求し、失敗したものはまとめて報告する。
-async function endTerminals(names) {
-  const items = terminals.filter((item) => names.includes(item.name));
-  if (!items.length) return;
-  const busy = items.filter((item) => item.exited == null && busyStatuses.has(terminalRow(item)?.status)).length;
-  if (!await confirmEnd(items, busy)) return;
-  const results = await Promise.allSettled(items.map((item) => fetchJson("api/terminal", {
-    method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({action: "kill", name: item.name}),
-  })));
-  const failed = [];
-  results.forEach((result, index) => {
-    const item = items[index];
-    if (result.status === "fulfilled") {
-      if (terminalView?.name === item.name) closeTerminalView();
-    } else {
-      failed.push(`${terminalTitle(item)}: ${result.reason?.message ?? result.reason}`);
-    }
-  });
-  if (failed.length) showError("セッションの終了", failed.join("\n"), true);
-  else showToast(`${results.length} 件のセッションを終了しました。`);
-  await refresh(true);
-}
-
-function setTerminalStatus(text) {
-  $("terminal-status").textContent = text;
-}
-
-// observedAt は、一覧を要求した時刻（ブラウザの時計）。渡さなければ、端末が消えたかどうかは数えない。
-function renderTerminals(observedAt) {
-  $("terminal-new").disabled = !terminalAuthorized;
-  $("terminal-summary").textContent = !terminalAuthorized ?
-    "端末を使うには、up が表示するトークン付きの URL を開いてください" : "";
-  const view = terminalView;
-  if (view) {
-    const shown = terminals.find((item) => item.name === view.name);
-    const provider = view.name.split("-")[1];
-    if (shown) setTerminalTitle(provider, terminalTitleText(shown));
-    else if (view.ended || view.missing > 0) setTerminalTitle(provider, "（終了）");
-    else if (!$("terminal-title").firstChild) setTerminalTitle(provider, view.name);
-    // 起動した直後は、更新前の一覧に載っていないことがある。画面を開いたあとに取得した一覧で、
-    // 2回続けて載っていないときだけ終了とみなす。
-    if (terminals.some((item) => item.name === view.name)) view.missing = 0;
-    else if (observedAt > view.openedAt) view.missing += 1;
-    if (view.missing >= 2 && !view.ended) endTerminalView(view);
-    const current = terminals.find((item) => item.name === view.name);
-    if (current?.exited != null && !view.ended && !view.paused) {
-      setTerminalStatus(`CLI が終了しました（コード ${current.exited}）。出力を確認し、左の一覧の「端末を終了」から終了してください`);
-    }
-  }
-}
-
-function base64ToBytes(text) {
-  const binary = atob(text);
-  const bytes = new Uint8Array(binary.length);
-  for (let index = 0; index < binary.length; index++) bytes[index] = binary.charCodeAt(index);
-  return bytes;
-}
-
-function postTerminal(view, body) {
-  if (!view.streamId) return;
-  // 順序を保つため、1つずつ送る。接続し直した場合に備えて、送る直前の stream を使う。
-  view.sending = view.sending.then(() => {
-    if (!view.streamId) return;
-    return fetchJson("api/terminal", {
-      method: "POST", headers: {"Content-Type": "application/json"},
-      body: JSON.stringify({...body, stream: view.streamId}),
-    });
-  }).catch(() => {
-    if (!view.ended) setTerminalStatus("送信できません");
-  });
-}
-
-// UTF-16 のサロゲートペアを分けないように、入力を区切る。
-function inputChunks(text, size = 16384) {
-  const chunks = [];
-  let start = 0;
-  while (start < text.length) {
-    let end = Math.min(start + size, text.length);
-    const last = text.charCodeAt(end - 1);
-    if (end < text.length && last >= 0xD800 && last <= 0xDBFF) end -= 1;
-    chunks.push(text.slice(start, end));
-    start = end;
-  }
-  return chunks;
-}
-
-function connectTerminal(view) {
-  clearTimeout(view.retry);
-  const query = new URLSearchParams({name: view.name, cols: view.term.cols, rows: view.term.rows});
-  const source = new EventSource("api/terminal/stream?" + query);
-  view.source = source;
-  setTerminalStatus(view.connected ? "再接続中…" : "接続中…");
-  source.addEventListener("ready", (event) => {
-    view.streamId = event.data;
-    view.connected = true;
-    view.term.reset();
-    setTerminalStatus("接続済み");
-    postTerminal(view, {action: "resize", cols: view.term.cols, rows: view.term.rows});
-    view.term.focus();
-  });
-  source.onmessage = (event) => view.term.write(base64ToBytes(event.data));
-  source.addEventListener("end", () => {
-    source.close();
-    endTerminalView(view);
-    refresh(true);
-  });
-  source.onerror = () => {
-    source.close();
-    view.streamId = null;
-    if (view.ended || view.paused) return;
-    setTerminalStatus("再接続中…");
-    view.retry = setTimeout(() => retryTerminal(view), 2000);
-  };
-}
-
-function retryTerminal(view) {
-  if (view.ended || view.paused) return;
-  if (!terminalAuthorized) {
-    // トークンが変わったときは、接続を繰り返さずに、ログインし直すのを待つ。
-    setTerminalStatus("ログインが必要です（up が表示する URL を開いてください）");
-    view.retry = setTimeout(() => retryTerminal(view), 2000);
-    return;
-  }
-  connectTerminal(view);
-}
-
-function endTerminalView(view) {
-  view.ended = true;
-  clearTimeout(view.retry);
-  view.source?.close();
-  view.streamId = null;
-  setTerminalStatus("端末は終了しました");
-}
-
-// keepLayout が true のときは、端末を切り替えるだけなので、画面の配置とスクロールを動かさない。
-function closeTerminalView(keepLayout = false) {
-  const view = terminalView;
-  if (!view) return;
-  terminalView = null;
-  view.ended = true;
-  view.streamId = null;
-  clearTimeout(view.retry);
-  view.source?.close();
-  view.observer.disconnect();
-  view.term.dispose();
-  $("terminal-screen").replaceChildren();
-  if (keepLayout !== true) leaveTerminalLayout();
-  $("terminal-title").replaceChildren();
-  delete $("terminal-title").dataset.provider;
-  delete $("terminal-title").dataset.text;
-}
-
-// 端末を開くと、本体の高さが画面に固定され、一覧は main の中でスクロールする。
-// ウィンドウのスクロール位置が残ると、作業領域が画面の外へ押し出されるため、位置を main に引き継ぐ。
-function enterTerminalLayout() {
-  const workspace = $("workspace");
-  if (workspace.classList.contains("terminal-open")) return;
-  const scrolled = window.scrollY;
-  $("terminal-panel").hidden = false;
-  workspace.classList.add("terminal-open");
-  document.body.classList.add("terminal-open");
-  window.scrollTo(0, 0);
-  workspace.querySelector("main").scrollTop = Math.max(0, scrolled - document.querySelector(".topbar").offsetHeight);
-  applyLayout();
-}
-
-function leaveTerminalLayout() {
-  const workspace = $("workspace");
-  const scrolled = workspace.querySelector("main").scrollTop;
-  $("terminal-panel").hidden = true;
-  workspace.classList.remove("terminal-open", "list-hidden", "terminal-hidden", "dragging");
-  document.body.classList.remove("terminal-open");
-  splitMode = "split";
-  applyLayout();
-  window.scrollTo(0, scrolled ? scrolled + document.querySelector(".topbar").offsetHeight : 0);
-}
-
-// 一覧と端末の幅、最小化。幅は保存し、最小化の状態は端末を閉じるまで保つ。
-const splitMinList = 18, splitMinTerminal = 20, splitHandleWidth = 14;
-let splitMode = "split";
-let listWidth = null;
-try {
-  const saved = Number(localStorage.getItem(splitWidthStorageKey));
-  if (Number.isFinite(saved) && saved > 0) listWidth = saved;
-} catch {
-  // 保存先が使えないときは、既定の幅を使う。
-}
-
-function remPixels(rem) {
-  return rem * parseFloat(getComputedStyle(document.documentElement).fontSize);
-}
-
-function clampListWidth(width) {
-  const total = $("workspace").clientWidth;
-  return Math.min(Math.max(width, remPixels(splitMinList)), Math.max(remPixels(splitMinList), total - splitHandleWidth - remPixels(splitMinTerminal)));
-}
-
-function applyLayout() {
-  const workspace = $("workspace");
-  workspace.classList.toggle("list-hidden", splitMode === "list-hidden");
-  workspace.classList.toggle("terminal-hidden", splitMode === "terminal-hidden");
-  if (listWidth) workspace.style.setProperty("--list-width", `${listWidth}px`);
-  else workspace.style.removeProperty("--list-width");
-  const open = workspace.classList.contains("terminal-open");
-  // 境界の2つのボタン。隠した側があるときは、その側を戻すボタンだけを出す。
-  const listToggle = $("list-toggle"), terminalToggle = $("terminal-toggle");
-  listToggle.hidden = splitMode === "terminal-hidden";
-  terminalToggle.hidden = splitMode === "list-hidden";
-  const listHidden = splitMode === "list-hidden", terminalHidden = splitMode === "terminal-hidden";
-  listToggle.textContent = listHidden ? "▶" : "◀";
-  terminalToggle.textContent = terminalHidden ? "◀" : "▶";
-  const listLabel = listHidden ? "一覧を表示" : "一覧を隠す", terminalLabel = terminalHidden ? "端末を表示" : "端末を隠す";
-  listToggle.title = listLabel;
-  listToggle.setAttribute("aria-label", listLabel);
-  terminalToggle.title = terminalLabel;
-  terminalToggle.setAttribute("aria-label", terminalLabel);
-  if (open) {
-    const main = workspace.querySelector("main").getBoundingClientRect().width;
-    $("split-grip").setAttribute("aria-valuenow", String(Math.round(main / workspace.clientWidth * 100)));
-  }
-}
-
-function saveListWidth() {
-  try {
-    if (listWidth) localStorage.setItem(splitWidthStorageKey, String(Math.round(listWidth)));
-    else localStorage.removeItem(splitWidthStorageKey);
-  } catch {
-    // 保存できなくても、幅は変えられる。
-  }
-}
-
-// 隠れている間は、領域の幅が0になる。そのまま合わせると、端末が極端に小さくなり、同じセッションに
-// つないでいる別の画面（Windows Terminal など）の大きさも変わってしまうため、見えているときだけ合わせる。
-function fitIfVisible(fit) {
-  const screen = $("terminal-screen");
-  if (screen.clientWidth < 120 || screen.clientHeight < 60) return;
-  fit.fit();
-}
-
-// 見えないタブでは、接続を閉じる。ブラウザが同じホストへ開ける接続の数には上限があるため。
-function setTerminalPaused(paused) {
-  const view = terminalView;
-  if (!view || view.ended) return;
-  if (paused) {
-    view.paused = true;
-    clearTimeout(view.retry);
-    view.source?.close();
-    view.source = null;
-    view.streamId = null;
-    setTerminalStatus("一時停止中（このタブが見えるときに再接続します）");
-  } else if (view.paused) {
-    view.paused = false;
-    connectTerminal(view);
-  }
-}
-
-function openTerminal(name) {
-  // 端末を開く操作は、隠していた端末を見せる。
-  if (splitMode === "terminal-hidden") splitMode = "split";
-  if (terminalView?.name === name && !terminalView.ended) {
-    applyLayout();
-    terminalView.term.focus();
-    return;
-  }
-  closeTerminalView(true);
-  enterTerminalLayout();
-  applyLayout();
-  const term = new Terminal({
-    cursorBlink: true, fontSize: 14, scrollback: 0, allowProposedApi: true,
-    fontFamily: '"Cascadia Mono", "Noto Sans Mono CJK JP", ui-monospace, monospace',
-    theme: {background: "#0b1220", foreground: "#e6eaf5"},
-  });
-  const fit = new FitAddon.FitAddon();
-  term.loadAddon(fit);
-  term.open($("terminal-screen"));
-  try {
-    const webgl = new WebglAddon.WebglAddon();
-    webgl.onContextLoss(() => webgl.dispose());
-    term.loadAddon(webgl);
-  } catch {
-    // WebGL が使えないときは、既定の描画のまま使う。
-  }
-  fitIfVisible(fit);
-  const view = {name, term, fit, source: null, streamId: null, sending: Promise.resolve(), ended: false, connected: false, missing: 0, openedAt: Date.now()};
-  terminalView = view;
-  view.observer = new ResizeObserver(() => fitIfVisible(fit));
-  view.observer.observe($("terminal-screen"));
-  term.onData((data) => {
-    for (const chunk of inputChunks(data)) postTerminal(view, {action: "input", data: chunk});
-  });
-  term.onResize(({cols, rows}) => postTerminal(view, {action: "resize", cols, rows}));
-  term.attachCustomKeyEventHandler((event) => {
-    // 範囲を選んでいるときの Ctrl+C は、CLI へ送らずにコピーする。
-    if (event.type === "keydown" && event.ctrlKey && !event.shiftKey && !event.altKey &&
-        event.key.toLowerCase() === "c" && term.hasSelection()) {
-      navigator.clipboard.writeText(term.getSelection()).catch(() => {});
-      return false;
-    }
-    return true;
-  });
-  renderTerminals();
-  if (document.hidden) {
-    // 起動の待ち時間の間にタブが隠れたときは、見えるようになるまで接続しない。
-    view.paused = true;
-    setTerminalStatus("一時停止中（このタブが見えるときに再接続します）");
-  } else {
-    connectTerminal(view);
-  }
-}
-
-async function startTerminal(body) {
-  if (terminalStarting) return;
-  terminalStarting = true;
-  try {
-    const data = await fetchJson("api/terminal", {
-      method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({action: "start", ...body}),
-    });
-    await refresh(true);
-    openTerminal(data.name);
-  } catch (error) {
-    showError("端末の起動", error.message, true);
-  } finally {
-    terminalStarting = false;
-  }
-}
-
-function openLaunchDialog() {
-  cancelSearchShortcut();
-  const folders = [...new Set(snapshot.map((row) => row.project).filter(Boolean))].slice(0, 30);
-  $("launch-folders").replaceChildren(...folders.map((folder) => {
-    const option = node("option");
-    option.value = folder;
-    return option;
-  }));
-  let saved = null;
-  try {
-    saved = localStorage.getItem(launchCwdStorageKey);
-  } catch {
-    // 保存先が使えないときは、一覧の先頭のフォルダを使う。
-  }
-  $("launch-cwd").value = saved || folders[0] || "";
-  $("launch-dialog").showModal();
-  $("launch-cwd").select();
-}
-
-$("terminal-new").addEventListener("click", openLaunchDialog);
-$("launch-cancel").addEventListener("click", () => $("launch-dialog").close());
-$("launch-form").addEventListener("submit", (event) => {
-  event.preventDefault();
-  const provider = $("launch-form").elements["launch-provider"].value;
-  const cwd = $("launch-cwd").value.trim();
-  if (!cwd) return;
-  try {
-    localStorage.setItem(launchCwdStorageKey, cwd);
-  } catch {
-    // 保存できなくても起動はできる。
-  }
-  $("launch-dialog").close();
-  startTerminal({provider, cwd});
-});
-$("end-visible-terminals").addEventListener("click", () => {
-  endTerminals(visible(snapshot).filter((row) => row.terminal).map((row) => row.terminal));
-});
-$("terminal-detach").addEventListener("click", () => closeTerminalView());
-$("list-toggle").addEventListener("click", () => {
-  splitMode = splitMode === "list-hidden" ? "split" : "list-hidden";
-  applyLayout();
-});
-$("terminal-toggle").addEventListener("click", () => {
-  splitMode = splitMode === "terminal-hidden" ? "split" : "terminal-hidden";
-  applyLayout();
-  if (splitMode === "split") terminalView?.term.focus();
-});
-{
-  const handle = $("split-grip");
-  const resizeTo = (width) => {
-    splitMode = "split";
-    listWidth = clampListWidth(width);
-    applyLayout();
-  };
-  handle.addEventListener("pointerdown", (event) => {
-    if (event.button !== 0) return;
-    event.preventDefault();
-    handle.setPointerCapture(event.pointerId);
-    const startX = event.clientX;
-    const startWidth = $("workspace").querySelector("main").getBoundingClientRect().width;
-    $("workspace").classList.add("dragging");
-    const move = (moveEvent) => resizeTo(startWidth + moveEvent.clientX - startX);
-    const stop = () => {
-      handle.removeEventListener("pointermove", move);
-      handle.removeEventListener("pointerup", stop);
-      handle.removeEventListener("pointercancel", stop);
-      $("workspace").classList.remove("dragging");
-      saveListWidth();
-    };
-    handle.addEventListener("pointermove", move);
-    handle.addEventListener("pointerup", stop);
-    handle.addEventListener("pointercancel", stop);
-  });
-  handle.addEventListener("keydown", (event) => {
-    const step = {ArrowLeft: -24, ArrowRight: 24}[event.key];
-    if (!step) return;
-    event.preventDefault();
-    resizeTo($("workspace").querySelector("main").getBoundingClientRect().width + step);
-    saveListWidth();
-  });
-  handle.addEventListener("dblclick", () => {
-    splitMode = "split";
-    listWidth = null;
-    applyLayout();
-    saveListWidth();
-  });
-}
-$("terminal-cli").addEventListener("click", async () => {
-  if (!terminalView) return;
-  try {
-    await navigator.clipboard.writeText(`tmux -L session-dashboard attach -t ${terminalView.name}`);
-    showToast("コマンドをコピーしました。");
-  } catch (error) {
-    showError("コマンドのコピー", error.message, true);
-  }
-});
 refresh(true);
 renderRateLimits();
 refreshRateLimits();

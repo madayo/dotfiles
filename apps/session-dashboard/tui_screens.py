@@ -35,7 +35,7 @@ class Dialog(ModalScreen):
 
     def on_unmount(self):
         if len(self.app.screen_stack) == 1:
-            self.app.host.zoom(self.app.cleaning)
+            self.app.host.zoom(False)
 
     def action_cancel(self):
         self.dismiss(None)
@@ -117,9 +117,9 @@ class FilterEditor(Dialog):
 
     BINDINGS = [Binding("a", "labels(True)", "全選択"), Binding("c", "labels(False)", "全解除")]
 
-    def __init__(self, filters, rows, cleaning):
+    def __init__(self, filters, rows):
         super().__init__()
-        self.filters, self.rows, self.cleaning = filters, rows, cleaning
+        self.filters, self.rows = filters, rows
 
     def compose(self) -> ComposeResult:
         def count(test):
@@ -133,11 +133,11 @@ class FilterEditor(Dialog):
                     Selection(f"{name}  {count(lambda row: row['provider'] == key)}", key,
                               key in self.filters.providers)
                     for key, name in model.PROVIDERS.items()], id="providers")
-                yield Static("起動場所" + ("（整理の画面では使いません）" if self.cleaning else ""))
+                yield Static("起動場所")
                 yield SelectionList(*[
                     Selection(f"{name}  {count(lambda row: model.place_for(row) == key)}", key,
                               key in self.filters.places)
-                    for key, name in model.PLACES.items()], id="places", disabled=self.cleaning)
+                    for key, name in model.PLACES.items()], id="places")
                 yield Static("ラベル（a: 全選択、c: 全解除）")
                 yield SelectionList(*[
                     Selection(f"{LABEL_MARKS[key]} {name}  {count(lambda row: key in row['labels'])}", key,

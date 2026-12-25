@@ -212,13 +212,6 @@ class Handler(socketserver.StreamRequestHandler):
         try:
             request = json.loads(self.rfile.readline(64 * 1024))
             method = request["method"]
-            if method == "term/attach":
-                params = request["params"]
-                # The connection now carries the terminal's bytes, so it stays open until either side closes.
-                self.connection.settimeout(None)
-                # A failure before the reply goes to the dashboard as an error; after it, relay ends the stream itself.
-                terminal.relay(self.connection, params["name"], params["cols"], params["rows"])
-                return
             if method == "local/ping":
                 result = True
             elif method == "local/capabilities":
@@ -231,14 +224,6 @@ class Handler(socketserver.StreamRequestHandler):
                 result = loaded_threads()
             elif method == "local/rate-limits":
                 result = codex_rate_limits(self.server.usage_codex)
-            elif method == "term/start":
-                params = request["params"]
-                result = {"name": terminal.start(params["provider"], params["cwd"], params.get("resume"))}
-            elif method == "term/exists":
-                result = terminal.exists(request["params"]["name"])
-            elif method == "term/kill":
-                terminal.kill(request["params"]["name"])
-                result = True
             elif method in METHODS:
                 params = request["params"]
                 if not isinstance(params, dict):
