@@ -173,6 +173,9 @@ def start(provider, cwd, resume=None):
     if not isinstance(cwd, str) or not cwd.startswith("/") or not Path(cwd).is_dir():
         raise ValueError("ディレクトリが見つかりません。")
     command = [provider]
+    if provider == "codex":
+        # Give the pane its own App Server so external resumes encounter Codex's writer lock.
+        command.append("--no-daemon")
     if resume is not None:
         if not isinstance(resume, str) or not SESSION_ID.fullmatch(resume):
             raise ValueError("セッションの指定が不正です。")

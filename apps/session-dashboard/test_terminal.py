@@ -48,7 +48,7 @@ class StartValidationTests(unittest.TestCase):
                     terminal.start(provider, cwd, resume)
             tmux.assert_not_called()
 
-    def test_resume_command_differs_by_product(self):
+    def test_start_and_resume_commands_by_product(self):
         with tempfile.TemporaryDirectory() as directory, \
                 patch.object(terminal.shutil, "which", return_value="/bin/cli"), \
                 patch.object(terminal, "sync_environment"), \
@@ -57,8 +57,14 @@ class StartValidationTests(unittest.TestCase):
             terminal.start("claude", directory, "abc-123")
             terminal.start("codex", directory, "abc-123")
             terminal.start("claude", directory)
+            terminal.start("codex", directory)
         commands = [list(call.args[call.args.index("--") + 1:]) for call in tmux.call_args_list if "--" in call.args]
-        self.assertEqual(commands, [["claude", "--resume", "abc-123"], ["codex", "resume", "abc-123"], ["claude"]])
+        self.assertEqual(commands, [
+            ["claude", "--resume", "abc-123"],
+            ["codex", "--no-daemon", "resume", "abc-123"],
+            ["claude"],
+            ["codex", "--no-daemon"],
+        ])
 
     def test_a_resumed_terminal_remembers_which_session_it_runs(self):
         with tempfile.TemporaryDirectory() as directory, \
