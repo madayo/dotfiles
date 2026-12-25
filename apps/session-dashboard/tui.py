@@ -121,10 +121,11 @@ class Host:
         outer("respawn-pane", "-k", "-t", self.session_pane, command(SCRIPT, "view", ""))
 
     def zoom(self, wanted):
-        """Give the list the whole window, or give the space back."""
+        """Give the list the whole window, or give the space back. Return whether a pane was zoomed before."""
         zoomed = outer("display-message", "-p", "-t", self.list_pane, "#{window_zoomed_flag}").stdout.strip() == "1"
         if zoomed != wanted:
             outer("resize-pane", "-Z", "-t", self.list_pane)
+        return zoomed
 
     def quit(self):
         outer("kill-server")

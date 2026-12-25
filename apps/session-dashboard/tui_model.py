@@ -42,8 +42,6 @@ RUNNING = {"processing", "permission", "awaiting_choice", "idle", "terminal_star
 BUSY = {"processing", "permission", "awaiting_choice"}
 ATTENTION = {"permission": 0, "awaiting_choice": 0, "terminal_exited": 0, "processing": 1,
              "terminal_starting": 1, "idle": 2}
-# (lower bound of the used percentage, level, color name), from the highest
-USAGE_LEVELS = ((80, "high", "赤"), (50, "medium", "琥珀色"), (20, "green", "緑"), (0, "low", "淡い緑"))
 
 
 @dataclass
@@ -136,37 +134,3 @@ def format_date(milliseconds):
 
 def elapsed_days(row, now):
     return max(0, calendar_day(now) - calendar_day(row["created"])) if row.get("created") else None
-
-
-def remaining_percent(used):
-    # Count in tenths so that the remainder is never shown larger than it is.
-    return max(0, 1000 - math.ceil(used * 10)) / 10
-
-
-def usage_level(used):
-    return next(level for lower, level, _ in USAGE_LEVELS if used >= lower)
-
-
-def remaining_time(milliseconds):
-    hours = int(milliseconds // HOUR)
-    if not hours:
-        return "あと1時間未満"
-    days, rest = divmod(hours, 24)
-    return "あと" + (f"{days}日" if days else "") + (f"{rest}時間" if rest else "")
-
-
-def usage_window(window, now):
-    """Describe one rate limit window; `reset` is in milliseconds, `percent` is what is left."""
-    used = (window or {}).get("usedPercent")
-    resets = (window or {}).get("resetsAt")
-    reset = resets * 1000 if isinstance(resets, (int, float)) and resets > 0 else None
-    expired = reset is not None and reset <= now
-    available = isinstance(used, (int, float)) and used >= 0 and not expired
-    return {
-        "state": "expired" if expired else "available" if available else "unknown",
-        "used": used if available else None,
-        "percent": remaining_percent(used) if available else None,
-        "level": usage_level(used) if available else None,
-        "reset": reset,
-        "countdown": remaining_time(reset - now) if reset is not None and not expired else None,
-    }

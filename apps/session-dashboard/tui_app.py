@@ -20,16 +20,13 @@ import tui_model as model
 from tui_screens import (LABEL_MARKS, Confirm, Errors, FilterEditor, LabelEditor, Launch, Prompt, Reader)
 
 SESSION_REFRESH_SECONDS = 2
-USAGE_REFRESH_SECONDS = 15
-USAGE_STYLES = {"low": "green", "green": "green", "medium": "yellow", "high": "red"}
-METER_CELLS = 10
 STATUS_STYLES = {"waiting": "blue", "cli": "red", "idle": "yellow", "history": "bright_black"}
 KEYS = """\
 一覧
   Enter     開く・再開
   n         新規起動
   d         右の端末の表示を閉じる（セッションは動き続ける）
-  x / X     端末を終了 / 表示中の端末をまとめて終了
+  x / X     端末をすぐ終了 / 表示中をまとめて終了（確認あり）
   t / e     ラベル編集 / 名前変更
   Delete    削除
   m         直近のユーザーメッセージ
@@ -52,20 +49,6 @@ KEYS = """\
 """
 
 
-def meter_cells(percent):
-    """Cells of the meter for what is left: one per 10%, and at least one while anything is left."""
-    return max(1, int(percent / 10 + 0.5)) if percent > 0 else 0
-
-
-def short_countdown(countdown):
-    """Shorten the time until a reset, for example あと4日22時間 to 4d22h."""
-    if not countdown:
-        return ""
-    if countdown.endswith("未満"):
-        return "<1h"
-    return countdown.removeprefix("あと").replace("日", "d").replace("時間", "h")
-
-
 def help_text():
     lines = [KEYS, "状態"]
     for category, (color, name) in model.CATEGORIES.items():
@@ -77,7 +60,6 @@ def help_text():
               "  二重起動: 同じ Claude Code のセッションが2つ以上起動中（Codex は検知しません）",
               "", "ラベル"]
     lines += [f"  {LABEL_MARKS[key]} {name}  {note}" for key, (_, name, note) in model.LABELS.items()]
-    lines += ["", "利用枠の色（使用率）", "  緑: 50%未満（20%未満は薄い緑）  黄: 50%以上80%未満  赤: 80%以上"]
     return "\n".join(lines)
 
 
@@ -110,9 +92,8 @@ class Dashboard(App):
     Screen #sessions, Screen #search, Screen #detail { background: #000000; }
     /* The keyboard is on the other side of the window. */
     Screen.away, Screen.away #sessions, Screen.away #search, Screen.away #detail { background: #303030; }
-    Screen.away #usage, Screen.away #search, Screen.away #summary, Screen.away #banner,
+    Screen.away #search, Screen.away #summary, Screen.away #banner,
     Screen.away #sessions, Screen.away #detail-text { text-opacity: 40%; }
-    #usage { height: auto; }
     #search { height: 1; border: none; padding: 0 1; }
     #summary, #banner { height: auto; }
     #banner { background: $error; }
@@ -138,22 +119,21 @@ class Dashboard(App):
         self.grouping = settings.get("grouping")
         if self.grouping not in model.GROUPINGS:
             self.grouping = ""
-        self.rows, self.terminals, self.limits = [], [], {}
+        self.rows, self.terminals = [], []
         self.open_groups = set()
         self.synced_at, self.loaded = None, False
         self.errors = {}
-        self.sync_errors, self.usage_errors = {}, {}
+        self.sync_errors = {}
         self.previews = {}
         self.duplicates = {}
         self.entries = {}
         self.signature = None
-        self.loading = self.usage_loading = self.opening = False
+        self.loading = self.opening = False
 
     def now(self):
         return int(self.clock() * 1000)
 
     def compose(self) -> ComposeResult:
-        yield Static(id="usage")
         yield Input(placeholder="f: タイトル・プロジェクトを検索", id="search")
         yield Static(id="summary")
         yield Static(id="banner")
@@ -165,9 +145,7 @@ class Dashboard(App):
         self.query_one("#banner").display = False
         self.query_one("#sessions").focus()
         self.refresh_sessions()
-        self.refresh_usage()
         self.set_interval(SESSION_REFRESH_SECONDS, self.refresh_sessions)
-        self.set_interval(USAGE_REFRESH_SECONDS, self.refresh_usage)
 
     def check_action(self, action, parameters):
         # The list's keys must not act behind an open dialog; Textual's own actions (such as Tab) still must.
@@ -246,22 +224,6 @@ class Dashboard(App):
     def duplicated(self, row):
         return self.duplicates.get(row["id"], []) if row["provider"] == "claude" else []
 
-    @work
-    async def refresh_usage(self, force=False):
-        if self.usage_loading and not force:
-            return
-        self.usage_loading = True
-        try:
-            self.limits = await asyncio.to_thread(self.client.rate_limits, force)
-            self.usage_errors = self.report_providers(
-                self.limits.get("errors", {}), self.usage_errors, "利用枠の取得", force)
-        except tui_client.ApiError as error:
-            self.usage_errors = self.report_providers(
-                {"connection": str(error)}, self.usage_errors, "利用枠の取得", force)
-        finally:
-            self.usage_loading = False
-        self.draw_usage()
-
     # ---- drawing ----
 
     def shown(self):
@@ -276,33 +238,6 @@ class Dashboard(App):
                 lines.append(f"エラー {len(self.errors)} 件（! で表示）")
             banner.display = bool(lines)
             banner.update(Text("\n".join(lines)))
-
-    def draw_usage(self):
-        text, now = Text(), self.now()
-        # One line per product, short enough for the list's pane.
-        for provider, name in model.PROVIDERS.items():
-            windows = (self.limits.get(provider) or {}).get("windows") or {}
-            failed = provider in self.usage_errors or "connection" in self.usage_errors
-            short = name.split()[0]  # "Claude Code" does not fit beside two meters.
-            text.append(f"{short}{'!' if failed else ''}".ljust(7), "bold red" if failed else "bold")
-            for duration in ("5h", "1w"):
-                window = model.usage_window(windows.get(duration), now)
-                text.append(" 5h " if duration == "5h" else "  1w ")
-                countdown = short_countdown(window["countdown"])
-                if window["state"] == "available":
-                    style = USAGE_STYLES[window["level"]]
-                    filled = meter_cells(window["percent"])
-                    text.append("━" * filled, style)
-                    text.append("┄" * (METER_CELLS - filled), "bright_black")
-                    text.append(f" {window['percent']:.0f}%".ljust(5), f"bold {style}")
-                    text.append(f" {countdown}".ljust(5), "bright_black")
-                else:
-                    # As wide as a meter, so that the next window stays in its column (these are 2 cells each).
-                    note = "更新待ち" if window["state"] == "expired" else "未取得"
-                    text.append(note + " " * (METER_CELLS + 10 - 2 * len(note)))
-            text.append("\n")
-        text.rstrip()
-        self.query_one("#usage", Static).update(text)
 
     def row_text(self, row, now):
         text = Text()
@@ -503,7 +438,6 @@ class Dashboard(App):
 
     def action_refresh(self):
         self.refresh_sessions(True, True)
-        self.refresh_usage(True)
 
     def action_detach(self):
         self.host.detach()
@@ -602,7 +536,7 @@ class Dashboard(App):
         if await self.push_screen_wait(Confirm("履歴を完全に削除", body, "完全に削除", danger=True)):
             await self.act("delete", [row])
 
-    async def end_terminals(self, rows):
+    async def end_terminals(self, rows, ask=True):
         if not rows:
             self.refuse("この画面の端末で動いているセッションがありません。")
             return
@@ -611,7 +545,7 @@ class Dashboard(App):
                 + "\n".join(f"・{model.PROVIDERS[row['provider']]} · {row['title']}" for row in rows)
                 + (f"\n\nうち {busy} 件は、処理中または対応待ちです。" if busy else "")
                 + "\n\n実行中の処理も止まり、再開するときは会話を読み込み直します。")
-        if not await self.push_screen_wait(Confirm("セッションを終了", body, "終了する", danger=True)):
+        if ask and not await self.push_screen_wait(Confirm("セッションを終了", body, "終了する", danger=True)):
             return
         failed = []
         for row in rows:
@@ -629,7 +563,8 @@ class Dashboard(App):
     async def action_stop(self):
         row = self.allowed("stop", "この画面の端末で動いているセッションだけ、終了できます。")
         if row is not None:
-            await self.end_terminals([row])
+            # One session is quick to resume, so it ends at once. Ending many still asks.
+            await self.end_terminals([row], ask=False)
 
     @work
     async def action_stop_visible(self):

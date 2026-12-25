@@ -36,10 +36,6 @@ class FakeClient:
         return {"sessions": [dict(r) for r in self.rows], "errors": self.errors, "terminals": [],
                 "syncedAt": int(time.time() * 1000)}
 
-    def rate_limits(self, force=False):
-        return {"claude": {"windows": {"5h": {"usedPercent": 40, "resetsAt": int(time.time()) + 3600}}},
-                "codex": None, "errors": {}}
-
     def preview(self, row):
         return "preview " + row["id"]
 
@@ -56,6 +52,12 @@ class FakeHost:
         self.calls = []
 
     running = {}
+    zoomed = False
+
+    def zoom(self, wanted):
+        self.calls.append(("zoom", wanted))
+        previous, self.zoomed = self.zoomed, wanted
+        return previous
 
     def terminals(self):
         return []
@@ -93,14 +95,11 @@ class AppTest(unittest.IsolatedAsyncioTestCase):
         listing.highlighted = self.ids().index(ident)
         await self.settle(pilot)
 
-    async def test_list_detail_and_usage(self):
+    async def test_list_and_detail(self):
         async with self.app.run_test(size=(60, 45)) as pilot:
             await self.settle(pilot)
             self.assertEqual(self.ids(), ["run", "cui", "old", "locked"])
             self.assertIn("preview run", str(self.app.query_one("#detail-text").render()))
-            usage = str(self.app.query_one("#usage").render())
-            self.assertIn("━━━━━━┄┄┄┄ 60%", usage)
-            self.assertEqual(len(usage.splitlines()), 2)
 
     async def test_duplicate_session_is_marked(self):
         self.host.running = {"run": [(11, "t-run", "/dev/pts/1"), (22, None, "/dev/pts/2")]}
@@ -195,6 +194,13 @@ class AppTest(unittest.IsolatedAsyncioTestCase):
             await pilot.press("tab", "enter")
             await self.settle(pilot)
             self.assertIn(("kill", "t-run"), self.host.calls)
+            # One terminal ends without asking.
+            self.host.calls.clear()
+            await self.go(pilot, "run")
+            await pilot.press("x")
+            await self.settle(pilot)
+            self.assertEqual(len(self.app.screen_stack), 1)
+            self.assertIn(("kill", "t-run"), self.host.calls)
             await pilot.press("n")
             await self.settle(pilot)
             await pilot.press("enter")
@@ -208,6 +214,13 @@ class AppTest(unittest.IsolatedAsyncioTestCase):
                 await pilot.press("escape")
                 await self.settle(pilot)
                 self.assertEqual(self.host.calls[-1], ("zoom", False))
+            # A zoom made with F10 stays after a dialog closes.
+            self.host.zoomed = True
+            await pilot.press("question_mark")
+            await self.settle(pilot)
+            await pilot.press("escape")
+            await self.settle(pilot)
+            self.assertTrue(self.host.zoomed)
             self.client.errors = {"codex": "boom"}
             await pilot.press("u")
             await self.settle(pilot)

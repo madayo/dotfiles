@@ -39,8 +39,6 @@ class Client:
     def sessions(self, force=False):
         return self.request("sessions" + ("?refresh=1" if force else ""))
 
-    def rate_limits(self, force=False):
-        return self.request("rate-limits" + ("?refresh=1" if force else ""))
 
     def preview(self, row):
         query = urlencode({"provider": row["provider"], "id": row["id"], "preview": "1"})

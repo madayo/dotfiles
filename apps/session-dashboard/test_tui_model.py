@@ -60,22 +60,6 @@ class RowTest(unittest.TestCase):
         self.assertTrue(model.can("terminal", row(active=True, terminal="t")))
         self.assertFalse(model.can("rename", row(historyAvailable=False)))
 
-    def test_formats(self):
-        self.assertEqual(model.format_memory(512 * 1024), "512 MB")
-        self.assertEqual(model.format_memory(1536 * 1024), "1.5 GB")
-        self.assertTrue(model.is_stale(row(status="idle", updated=NOW - 2 * model.HOUR), NOW))
-        self.assertEqual(model.remaining_percent(33.33), 66.6)
-        self.assertEqual([model.usage_level(used) for used in (0, 20, 50, 80)], ["low", "green", "medium", "high"])
-        self.assertEqual(model.remaining_time(25 * model.HOUR), "あと1日1時間")
-        self.assertEqual(model.remaining_time(10), "あと1時間未満")
-
-    def test_usage_window(self):
-        later = NOW // 1000 + 7200
-        self.assertEqual(model.usage_window({"usedPercent": 10, "resetsAt": later}, NOW)["percent"], 90)
-        self.assertEqual(model.usage_window({"usedPercent": 10, "resetsAt": NOW // 1000 - 1}, NOW)["state"],
-                         "expired")
-        self.assertEqual(model.usage_window(None, NOW)["state"], "unknown")
-
 
 class Echo(BaseHTTPRequestHandler):
     def do_POST(self):

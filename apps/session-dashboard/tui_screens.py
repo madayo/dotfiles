@@ -31,11 +31,12 @@ class Dialog(ModalScreen):
 
     def on_mount(self):
         # The list's pane is narrow, so a dialog takes the whole window while it is open.
-        self.app.host.zoom(True)
+        self.was_zoomed = self.app.host.zoom(True)
 
     def on_unmount(self):
         if len(self.app.screen_stack) == 1:
-            self.app.host.zoom(False)
+            # Keep a zoom that the user made with F10.
+            self.app.host.zoom(self.was_zoomed)
 
     def action_cancel(self):
         self.dismiss(None)
