@@ -5,6 +5,7 @@ from http.cookies import CookieError, SimpleCookie
 import hmac
 import json
 import logging
+import re
 import secrets
 import select
 import sqlite3
@@ -114,6 +115,19 @@ def error_detail(error):
     if code is not None:
         name += f" [{error.sqlite_errorname} ({code})]"
     return f"{name}: {error}" if str(error) else name
+
+
+ATTACHED_THREAD = re.compile(r"cannot delete thread while attached thread (\S+) exists")
+
+
+def explain_delete_error(error):
+    """Say in plain words why Codex refused to delete a session; other errors are left as they are."""
+    found = ATTACHED_THREAD.search(str(error))
+    if not found:
+        return error
+    return Conflict(
+        f"このセッションには、付随するスレッド（{found.group(1)}）が残っているため、削除できません。"
+        "先に、そのスレッドを Codex 側で削除してください。\n元のエラー: " + str(error))
 
 
 def message_preview(text):
@@ -485,7 +499,10 @@ class Dashboard:
                                 raise Conflict("CUI で開いているセッションです。")
                             if item.get("updated") != row["updated"]:
                                 raise Conflict("履歴が更新されました。もう一度確認してください。")
-                        history.delete(*key)
+                        try:
+                            history.delete(*key)
+                        except RuntimeError as failure:
+                            raise explain_delete_error(failure) from failure
                         with database() as conn:
                             conn.execute("DELETE FROM activity WHERE provider=? AND id=?", key)
                             conn.execute("DELETE FROM preferences WHERE provider=? AND id=?", key)

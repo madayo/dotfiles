@@ -230,6 +230,21 @@ class RealTmuxTests(unittest.TestCase):
         self.assertFalse(terminal.exists(name))
 
 
+class DeleteErrorTests(unittest.TestCase):
+    def test_an_attached_thread_is_explained_and_the_original_error_is_kept(self):
+        original = RuntimeError("JSON-RPC -32600: cannot delete thread while attached thread 01a2-b exists; "
+                                "delete the attached thread first")
+        explained = app.explain_delete_error(original)
+        self.assertIsInstance(explained, app.Conflict)
+        self.assertIn("01a2-b", str(explained))
+        self.assertIn("先に", str(explained))
+        self.assertIn(str(original), str(explained))
+
+    def test_other_errors_are_not_changed(self):
+        original = RuntimeError("JSON-RPC -32603: something else")
+        self.assertIs(app.explain_delete_error(original), original)
+
+
 class SessionMemoryTests(unittest.TestCase):
     def test_memory_adds_the_process_and_its_descendants_and_keeps_the_larger_candidate(self):
         table = {1: (0, 10), 10: (1, 100), 11: (10, 50), 20: (1, 70), 30: (1, 5)}
