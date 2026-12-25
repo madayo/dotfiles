@@ -83,8 +83,23 @@ case "${1:-up}" in
   logs)
     "${compose[@]}" logs -f dashboard
     ;;
+  tui|tui-setup)
+    # The terminal UI's library lives in its own virtual environment, apart from the container's.
+    venv="${XDG_DATA_HOME:-$HOME/.local/share}/session-dashboard/venv"
+    if [[ "$1" == tui-setup ]]; then
+      python3 -m venv "$venv"
+      "$venv/bin/pip" install -r "$app_dir/requirements-tui.txt"
+      exit 0
+    fi
+    if ! "$venv/bin/python" -c 'import textual' 2>/dev/null; then
+      echo "先に session-dashboard.sh tui-setup を実行してください。" >&2
+      exit 1
+    fi
+    # It reads the running dashboard, so `up` comes first.
+    exec "$venv/bin/python" "$app_dir/tui.py"
+    ;;
   *)
-    echo "Usage: bin/ai/session-dashboard.sh [up|down|logs]" >&2
+    echo "Usage: bin/ai/session-dashboard.sh [up|down|logs|tui|tui-setup]" >&2
     exit 2
     ;;
 esac

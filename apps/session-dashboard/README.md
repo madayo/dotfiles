@@ -46,6 +46,25 @@ apps/session-dashboard/
 
 起動コマンドの入口は `bin/ai/session-dashboard.sh` です。CLI に登録済みのフックは `bin/ai/session-dashboard/hook.py` を経由してアプリ側の処理を呼び出します。 [起動スクリプト](../../bin/ai/session-dashboard.sh) [フックの入口](../../bin/ai/session-dashboard/hook.py)
 
+## 端末版の画面
+
+Windows Terminal などで、左にセッション一覧、右に Claude Code / Codex を並べて操作します。`up` でダッシュボードを起動してから実行します。`tmux` と `python3-venv` が必要です。
+
+```bash
+bin/ai/session-dashboard.sh tui-setup   # 初回だけ。Textual を専用の venv に入れる
+bin/ai/session-dashboard.sh tui
+```
+
+venv は `${XDG_DATA_HOME:-$HOME/.local/share}/session-dashboard/venv` に作ります。
+
+- ブラウザ版と同じ一覧・絞り込み・操作が使えます。キーは一覧側で `?` を押すと表示します。
+- 一覧はダッシュボードの API から2秒ごと、利用枠は15秒ごとに読み直します。判定と並び順は `tui_model.py` にあり、`web/app.js` と同じ内容です。片方を直すときは、もう片方も直します。
+- 一覧と端末は `F12` かマウスのクリックで切り替え、`F10` で最大化します。境界はドラッグで動かせます。`q` は画面を閉じるだけで、セッションは動き続けます。
+- 端末のセッションはブラウザ版と共通です。同じセッションを両方で開くと、画面の大きさは最後に操作した側に合わせて変わります。
+- 同じ Claude Code のセッションが二重に起動すると（別のターミナルでの `--resume` など）、行に `[二重起動]` を付け、詳細欄に各プロセスの PID と端末を表示します。自動では終了しません。Codex は検知しません。別のターミナルから操作するときは、`resume` ではなく `tmux -L session-dashboard attach -t <名前>` を使います。
+- ラベルの 🗑️ は、端末で幅がずれないよう 🚮 で表示します。
+- グループ化と、新規起動で最後に使ったフォルダは、状態の保存先の `tui-settings.json` に保存します。
+
 ## ブラウザ内の端末
 
 ダッシュボードから Claude Code と Codex を起動し、一覧の右に出る端末1枚で操作できます。画面は、ホストの専用の tmux サーバー（`tmux -L session-dashboard`）に接続するだけです。CLI は tmux が保持するため、画面を閉じても、ダッシュボードやホスト側の接続を再起動しても、セッションは止まりません。画面を開いたままなら、自動で再接続します。
