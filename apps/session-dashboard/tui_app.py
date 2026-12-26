@@ -20,7 +20,9 @@ import tui_model as model
 from tui_screens import (LABEL_MARKS, Confirm, Errors, FilterEditor, LabelEditor, Launch, Prompt, Reader)
 
 SESSION_REFRESH_SECONDS = 2
-STATUS_STYLES = {"waiting": "blue", "cli": "red", "idle": "yellow", "history": "bright_black"}
+# The theme's "bright_black" is too dark to read on the black background.
+SUB_STYLE = "#b0b0b0"
+STATUS_STYLES = {"waiting": "blue", "cli": "red", "idle": "yellow", "history": SUB_STYLE}
 KEYS = """\
 一覧
   Enter     開く・再開
@@ -98,6 +100,8 @@ class Dashboard(App):
     #summary, #banner { height: auto; }
     #banner { background: $error; }
     #sessions { height: 1fr; border: none; padding: 0; text-wrap: nowrap; text-overflow: ellipsis; }
+    /* The default highlight is too bright for the grey second line of the selected row. */
+    #sessions:focus > .option-list--option-highlighted { background: #004578; }
     #detail { height: 11; border-top: solid $accent; }
     """
     BINDINGS = [
@@ -263,7 +267,7 @@ class Dashboard(App):
         if row.get("memoryKb"):
             facts.append(model.format_memory(row["memoryKb"]))
         facts += [Path(row["project"]).name if row.get("project") else "", row.get("branch") or ""]
-        text.append(" · ".join(fact for fact in facts if fact), "bright_black")
+        text.append(" · ".join(fact for fact in facts if fact), SUB_STYLE)
         return text
 
     def draw(self):
@@ -343,11 +347,11 @@ class Dashboard(App):
             if preview is None or preview[0] != row["updated"]:
                 self.load_preview(row)
             if preview is None:
-                text.append("メッセージを読み込み中…\n", "bright_black")
+                text.append("メッセージを読み込み中…\n", SUB_STYLE)
             else:
                 text.append((preview[1] or "テキストメッセージなし") + "\n", "green")
         else:
-            text.append(note + "\n", "bright_black")
+            text.append(note + "\n", SUB_STYLE)
         text.append(f"開始 {model.format_date(row.get('created'))}  最終更新 {model.format_date(row.get('updated'))}\n")
         if row.get("project"):
             text.append(f"フォルダ {row['project']}\n")
