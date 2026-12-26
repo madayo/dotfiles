@@ -37,6 +37,8 @@ LABELS = {
     "needs_check": ("🧪", "要動作確認", "実装は済んでいて、自分の手で動作を確かめる必要があります。"),
     "archive": ("📦", "アーカイブ", "作業は終わっていて、見返すために残しています。"),
 }
+# Review subagents of Codex are left out of the list unless they are asked for.
+KINDS = {"subagents": "サブエージェントを含める"}
 GROUPINGS = {"": "なし", "elapsed": "経過日数", "folder": "フォルダ"}
 RUNNING = {"processing", "permission", "awaiting_choice", "idle", "terminal_starting", "terminal_exited"}
 BUSY = {"processing", "permission", "awaiting_choice"}
@@ -50,6 +52,7 @@ class Filters:
     providers: set = field(default_factory=lambda: set(PROVIDERS))
     places: set = field(default_factory=lambda: set(PLACES))
     labels: set = field(default_factory=lambda: set(LABELS))
+    kinds: set = field(default_factory=set)
 
 
 def key_for(row):
@@ -68,6 +71,8 @@ def visible(rows, filters):
 
     def matches(row):
         if row["provider"] not in filters.providers:
+            return False
+        if row.get("subagent") and "subagents" not in filters.kinds:
             return False
         if query and not any(query in str(row.get(name) or "").lower()
                              for name in ("title", "project", "branch", "id")):
@@ -117,6 +122,20 @@ def can(action, row):
     if action == "delete":
         return history and not row.get("deleteLocked") and not row.get("active")
     raise ValueError(action)
+
+
+# Only the terminal UI cleans up old subagents; the browser has no counterpart of this.
+SUBAGENT_KEEP_DAYS = 45
+
+
+def old_subagents(rows, now):
+    """Subagent rows that were last updated at least SUBAGENT_KEEP_DAYS ago and may be deleted.
+
+    A row without a date is kept, because its age is unknown. Whether the list shows subagents does not matter.
+    """
+    limit = now - SUBAGENT_KEEP_DAYS * DAY
+    return [row for row in rows
+            if row.get("subagent") and 0 < row.get("updated", 0) <= limit and can("delete", row)]
 
 
 def is_stale(row, now):

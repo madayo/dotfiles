@@ -269,6 +269,24 @@ class DashboardTerminalTests(unittest.TestCase):
             "created": 1, "updated": 1, "nativeActive": False,
         }
 
+    def test_a_review_subagent_row_keeps_its_mark_and_is_stopped_like_any_history(self):
+        self.dashboard.histories["codex"]["r"] = {
+            "id": "r", "provider": "codex", "title": "review", "project": "", "branch": None,
+            "created": 1, "updated": 2, "nativeActive": False, "subagent": "review",
+        }
+        row = self.row("r")
+        self.assertEqual(row["subagent"], "review")
+        self.assertEqual(row["status"], "history_only")
+        self.assertTrue(row["historyAvailable"])
+        self.assertNotIn("subagent", self.row("s"))
+
+    def test_a_failure_to_list_subagents_is_shown_as_a_notice_not_as_a_broken_codex(self):
+        with patch.object(app.history, "subagent_error", "TimeoutError: timed out"):
+            data = self.dashboard.rows()
+        self.assertEqual(data["errors"]["codex-subagents"], "TimeoutError: timed out")
+        self.assertNotIn("codex", data["errors"])
+        self.assertNotIn("codex-subagents", self.dashboard.rows()["errors"])
+
     def test_a_row_knows_the_terminal_that_runs_it(self):
         terminals = [
             {"name": "sd-codex-0123abcd", "provider": "codex", "cwd": "/", "created": 1, "memoryKb": 10, "session": ["codex", "s"]},

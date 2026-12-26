@@ -39,6 +39,21 @@ class FilterTest(unittest.TestCase):
         self.assertEqual(ids(model.visible(rows, model.Filters(providers={"codex"}))), ["y"])
         self.assertEqual(ids(model.visible(rows, model.Filters(places={"browser"}))), ["z"])
 
+    def test_subagents_are_shown_only_when_asked_for(self):
+        rows = [row(id="r", provider="codex", subagent="review"), row(id="n")]
+        self.assertEqual(ids(model.visible(rows, model.Filters())), ["n"])
+        self.assertEqual(sorted(ids(model.visible(rows, model.Filters(kinds={"subagents"})))), ["n", "r"])
+
+    def test_old_subagents_are_picked_by_age_and_only_when_deletable(self):
+        old = NOW - model.SUBAGENT_KEEP_DAYS * model.DAY
+        rows = [row(id="exact", subagent="review", updated=old), row(id="young", subagent="review", updated=old + 1),
+                row(id="undated", subagent="review", updated=0), row(id="plain", updated=old - model.DAY),
+                row(id="running", subagent="review", updated=old - 1, active=True),
+                row(id="locked", subagent="review", updated=old - 1, deleteLocked=True),
+                row(id="nohistory", subagent="review", updated=old - 1, historyAvailable=False),
+                row(id="older", subagent="review", updated=old - model.DAY)]
+        self.assertEqual(ids(model.old_subagents(rows, NOW)), ["exact", "older"])
+
     def test_unlabeled_rows_need_every_label(self):
         rows = [row(id="none"), row(id="arch", labels=["archive"]),
                 row(id="both", labels=["archive", "needs_check"])]

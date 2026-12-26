@@ -4,6 +4,7 @@ from datetime import datetime
 from hashlib import sha256
 from itertools import islice
 import json
+import logging
 import os
 from pathlib import Path
 import socket
@@ -86,11 +87,37 @@ def codex_threads(**filters):
             seen_cursors.add(cursor)
 
 
+# Why the review subagents could not be listed the last time, or None. They are extra, so this is only a notice.
+subagent_error = None
+
+
 def codex_list():
+    global subagent_error
     # Threads archived in Codex itself are listed as ordinary sessions.
+    listed = set()
     for thread in codex_threads():
         if not thread.get("ephemeral"):
+            listed.add(thread["id"])
             yield codex_row(thread)
+    # Review subagents are left out of the plain list, so they are asked for by kind. Failing to list them must not
+    # hide the ordinary sessions, for example on a Codex that does not know the kind.
+    try:
+        found = list(codex_threads(sourceKinds=["subAgentReview"]))
+    except (RuntimeError, OSError, ValueError, KeyError) as error:
+        logging.warning("Codex review subagents: %s", type(error).__name__)
+        subagent_error = error_text(error)
+        return
+    subagent_error = None
+    for thread in found:
+        # A Codex that does not know the kind may ignore it and return the plain list. Such a thread must not be
+        # taken for a subagent, because a subagent can be deleted in bulk.
+        if (thread.get("source") == {"subAgent": "review"} and not thread.get("ephemeral")
+                and thread["id"] not in listed):
+            yield codex_row(thread) | {"subagent": "review"}
+
+
+def error_text(error):
+    return f"{type(error).__name__}: {error}" if str(error) else type(error).__name__
 
 
 def codex_attached_threads(session_id):

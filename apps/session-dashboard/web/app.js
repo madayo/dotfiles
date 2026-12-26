@@ -224,13 +224,18 @@ function attentionRank(row) {
   return attentionOrder[row.status] ?? 3;
 }
 
+// サブエージェント（Codex の review）は、含める設定のときだけ一覧に出す。
+function shownRows(rows) {
+  return $("include-subagents").checked ? rows : rows.filter((row) => !row.subagent);
+}
+
 function visible(rows) {
   const query = $("search").value.trim().toLocaleLowerCase();
   const providerFilters = $("provider-filters").querySelectorAll("input:checked");
   const enabledProviders = new Set([...providerFilters].map((input) => input.value));
   const enabledPlaces = new Set(placeOptions.filter((input) => input.checked).map((input) => input.value));
   const enabledLabels = new Set(labelOptions.filter((input) => input.checked).map((input) => input.value));
-  const matches = rows.filter((row) => {
+  const matches = shownRows(rows).filter((row) => {
     if (!enabledProviders.has(row.provider)) return false;
     if (query && ![row.title, row.project, row.branch, row.id].some(
       (value) => value && value.toLocaleLowerCase().includes(query))) return false;
@@ -554,6 +559,11 @@ function rowNode(row) {
     chip.title = place === "browser" ? "このダッシュボードの端末版で動いています。" : "Windows Terminal などの CLI で動いています。";
     info.append(chip);
   }
+  if (row.subagent) {
+    const mark = node("span", "サブエージェント", "session-subagent");
+    mark.title = "Codex の review のサブエージェントです。";
+    info.append(mark);
+  }
   if (row.status === "idle" && row.updated > 0 && Date.now() - row.updated >= staleIdleMs) {
     const stale = node("span", "放置", "session-stale");
     stale.title = "入力待ちが2時間以上続いています。";
@@ -677,11 +687,13 @@ function render() {
   const countLabel = `表示件数 ${rows.length.toLocaleString("ja-JP")} 件` +
     (memoryTotal > 0 ? ` · 合計メモリ ${formatMemory(memoryTotal)}` : "");
   if (resultCount.textContent !== countLabel) resultCount.textContent = countLabel;
+  // 件数は、隠しているサブエージェントを数えない（表示と合わせる）。
+  const counted = shownRows(snapshot);
   for (const [category, count] of categoryCounts) {
-    count.textContent = snapshot.filter((row) => placeFor(row) === category).length;
+    count.textContent = counted.filter((row) => placeFor(row) === category).length;
   }
   for (const [label, count] of labelCounts) {
-    count.textContent = snapshot.filter((row) => row.labels.includes(label)).length;
+    count.textContent = counted.filter((row) => row.labels.includes(label)).length;
   }
   const list = $("sessions");
   const focused = document.activeElement;
@@ -738,6 +750,7 @@ function reportProviderErrors(errors, previous, activity, reveal) {
   for (const [provider, detail] of current) {
     if (reveal || previous?.get(provider) !== detail) {
       const title = provider === "codex-unsaved" ? "Codex の未保存セッションの取得" :
+        provider === "codex-subagents" ? "Codex のサブエージェントの取得" :
         providers[provider] ? `${providers[provider][0]} の${activity}` : activity;
       // The first poll may see an error already restored from this tab's storage.
       showError(title, detail, reveal, {keepTimestamp: !previous && !reveal});
@@ -969,7 +982,7 @@ for (const [provider, [name]] of Object.entries(providers)) {
   option.append(input, labelBadge(provider, true));
   $("provider-filters").append(option);
 }
-for (const id of ["search", "provider-filters"]) {
+for (const id of ["search", "provider-filters", "include-subagents"]) {
   $(id).addEventListener("input", render);
 }
 $("grouping").addEventListener("change", (event) => {

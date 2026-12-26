@@ -352,6 +352,8 @@ class Dashboard:
             errors = self.errors.copy()
             if codex_loaded_error:
                 errors["codex-unsaved"] = codex_loaded_error
+            if history.subagent_error:
+                errors["codex-subagents"] = history.subagent_error
             return {"sessions": rows, "errors": errors, "terminals": terminals,
                     "syncedAt": int(time.time() * 1000)}
 

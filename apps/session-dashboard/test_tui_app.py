@@ -29,7 +29,9 @@ def row(ident, **values):
 class FakeClient:
     def __init__(self):
         self.rows = [row("run", status="processing", active=True, terminal="t-run"), row("old"),
-                     row("cui", status="idle", active=True), row("locked", deleteLocked=True)]
+                     row("cui", status="idle", active=True), row("locked", deleteLocked=True),
+                     row("sub", provider="codex", subagent="review",
+                         updated=int(time.time() * 1000) - 86_400_000)]
         self.calls = []
         self.errors = {}
         self.side_chats = []
@@ -243,6 +245,109 @@ class AppTest(unittest.IsolatedAsyncioTestCase):
             await pilot.press("enter")
             await self.settle(pilot)
             self.assertEqual(len(self.ids()), 4)
+
+    async def test_subagents_are_hidden_until_the_filter_includes_them(self):
+        async with self.app.run_test(size=(60, 45)) as pilot:
+            await self.settle(pilot)
+            self.assertNotIn("sub", self.ids())
+            await pilot.press("o")
+            await self.settle(pilot)
+            self.app.screen.query_one("#kinds", SelectionList).select("subagents")
+            await pilot.press("escape")
+            await self.settle(pilot)
+            self.assertIn("sub", self.ids())
+            sub = next(r for r in self.app.rows if r["id"] == "sub")
+            self.assertIn("[サブエージェント]", self.app.row_text(sub, time.time() * 1000).plain)
+            self.assertIn("絞り込み中", str(self.app.query_one("#summary").render()))
+            await pilot.press("r")
+            await self.settle(pilot)
+            self.assertNotIn("sub", self.ids())
+
+    def add_old_subagents(self, count, **values):
+        old = int(time.time() * 1000) - 50 * 86_400_000
+        self.client.rows += [row(f"sub{index}", provider="codex", subagent="review", updated=old - index, **values)
+                             for index in range(count)]
+
+    async def test_old_subagents_are_deleted_in_batches_after_a_confirmation(self):
+        self.add_old_subagents(23)
+        self.client.rows.append(row("young-sub", provider="codex", subagent="review",
+                                    updated=int(time.time() * 1000) - 86_400_000))
+        async with self.app.run_test(size=(60, 45)) as pilot:
+            await self.settle(pilot)
+            self.assertNotIn("sub0", self.ids())  # hidden, but still a target
+            await pilot.press("p")
+            await self.settle(pilot)
+            await pilot.press("escape")
+            await self.settle(pilot)
+            self.assertEqual(self.client.calls, [])
+            await pilot.press("p")
+            await self.settle(pilot)
+            await pilot.press("tab", "enter")
+            await self.settle(pilot)
+            deletes = [ids for action, ids, _ in self.client.calls if action == "delete"]
+            self.assertEqual([len(batch) for batch in deletes], [10, 10, 3])
+            self.assertEqual(sorted(sum(deletes, [])), sorted(f"sub{index}" for index in range(23)))
+
+    async def test_a_lost_answer_is_settled_by_looking_at_the_list_again(self):
+        self.add_old_subagents(3)
+        deleted = {"sub1"}
+
+        def act(action, rows, value=None):
+            raise tui_client.ApiError("timed out")
+
+        def sessions(force=False):
+            return {"sessions": [r for r in self.client.rows if r["id"] not in deleted], "errors": {},
+                    "terminals": [], "syncedAt": int(time.time() * 1000)}
+        self.client.act, self.client.sessions = act, sessions
+        async with self.app.run_test(size=(60, 45)) as pilot:
+            await self.settle(pilot)
+            await pilot.press("p")
+            await self.settle(pilot)
+            await pilot.press("tab", "enter")
+            await self.settle(pilot)
+            detail = next(iter(self.app.errors))[1]
+            self.assertIn("sub0", detail)
+            self.assertIn("sub2", detail)
+            self.assertNotIn("sub1", detail)  # it is gone, so it counts as deleted
+
+    async def test_the_counts_of_the_filter_dialog_follow_the_subagent_setting(self):
+        self.add_old_subagents(2)
+        async with self.app.run_test(size=(60, 45)) as pilot:
+            await self.settle(pilot)
+            await pilot.press("o")
+            await self.settle(pilot)
+            providers = self.app.screen.query_one("#providers", SelectionList)
+            before = str(providers.get_option_at_index(1).prompt)
+            self.app.screen.query_one("#kinds", SelectionList).select("subagents")
+            await self.settle(pilot)
+            after = str(self.app.screen.query_one("#providers", SelectionList).get_option_at_index(1).prompt)
+            self.assertNotEqual(before, after)
+
+    async def test_nothing_old_means_no_dialog_and_no_call(self):
+        async with self.app.run_test(size=(60, 45)) as pilot:
+            await self.settle(pilot)
+            await pilot.press("p")
+            await self.settle(pilot)
+            self.assertEqual(len(self.app.screen_stack), 1)
+            self.assertEqual(self.client.calls, [])
+
+    async def test_failed_deletions_are_counted_and_reported_together(self):
+        self.add_old_subagents(3)
+        original = self.client.act
+
+        def act(action, rows, value=None):
+            results = original(action, rows, value)
+            results[0] = {**results[0], "ok": False, "error": "Conflict: 使用中"}
+            return results
+        self.client.act = act
+        async with self.app.run_test(size=(60, 45)) as pilot:
+            await self.settle(pilot)
+            await pilot.press("p")
+            await self.settle(pilot)
+            await pilot.press("tab", "enter")
+            await self.settle(pilot)
+            self.assertEqual(len(self.app.errors), 1)
+            self.assertIn("使用中", next(iter(self.app.errors))[1])
 
     async def test_processing_is_quiet_while_waiting_for_input_stays_loud(self):
         async with self.app.run_test(size=(60, 45)) as pilot:

@@ -122,30 +122,51 @@ class FilterEditor(Dialog):
         super().__init__()
         self.filters, self.rows = filters, rows
 
-    def compose(self) -> ComposeResult:
-        def count(test):
-            return sum(1 for row in self.rows if test(row))
+    def rows_for(self, kinds):
+        """The rows the list would show for the subagent setting; the counts leave the hidden subagents out."""
+        return [row for row in self.rows if not row.get("subagent") or "subagents" in kinds]
 
+    def build_options(self, name, shown, selected):
+        def count(test):
+            return sum(1 for row in shown if test(row))
+
+        if name == "providers":
+            return [Selection(f"{label}  {count(lambda row: row['provider'] == key)}", key, key in selected)
+                    for key, label in model.PROVIDERS.items()]
+        if name == "places":
+            return [Selection(f"{label}  {count(lambda row: model.place_for(row) == key)}", key, key in selected)
+                    for key, label in model.PLACES.items()]
+        return [Selection(f"{LABEL_MARKS[key]} {label}  {count(lambda row: key in row['labels'])}", key, key in selected)
+                for key, (_, label, _) in model.LABELS.items()]
+
+    def compose(self) -> ComposeResult:
+        shown = self.rows_for(self.filters.kinds)
         with Vertical():
             yield Static("絞り込み（Tab で移動、Space で切り替え）", classes="title")
             with VerticalScroll():
                 yield Static("製品")
-                yield SelectionList(*[
-                    Selection(f"{name}  {count(lambda row: row['provider'] == key)}", key,
-                              key in self.filters.providers)
-                    for key, name in model.PROVIDERS.items()], id="providers")
+                yield SelectionList(*self.build_options("providers", shown, self.filters.providers), id="providers")
                 yield Static("起動場所")
+                yield SelectionList(*self.build_options("places", shown, self.filters.places), id="places")
+                yield Static("種類")
                 yield SelectionList(*[
-                    Selection(f"{name}  {count(lambda row: model.place_for(row) == key)}", key,
-                              key in self.filters.places)
-                    for key, name in model.PLACES.items()], id="places")
+                    Selection(f"{name}  {sum(1 for row in self.rows if row.get('subagent'))}", key,
+                              key in self.filters.kinds)
+                    for key, name in model.KINDS.items()], id="kinds")
                 yield Static("ラベル（a: 全選択、c: 全解除）")
-                yield SelectionList(*[
-                    Selection(f"{LABEL_MARKS[key]} {name}  {count(lambda row: key in row['labels'])}", key,
-                              key in self.filters.labels)
-                    for key, (_, name, _) in model.LABELS.items()], id="labels")
+                yield SelectionList(*self.build_options("labels", shown, self.filters.labels), id="labels")
             with Horizontal():
                 yield Button("適用", id="yes", variant="primary")
+
+    @on(SelectionList.SelectedChanged, "#kinds")
+    def recount(self):
+        # The counts follow the subagent setting at once, as the browser's do.
+        shown = self.rows_for(set(self.query_one("#kinds", SelectionList).selected))
+        for name in ("providers", "places", "labels"):
+            listing = self.query_one(f"#{name}", SelectionList)
+            selected = set(listing.selected)
+            listing.clear_options()
+            listing.add_options(self.build_options(name, shown, selected))
 
     def action_labels(self, checked):
         labels = self.query_one("#labels", SelectionList)
@@ -154,7 +175,7 @@ class FilterEditor(Dialog):
     def action_cancel(self):
         # Closing keeps what is checked, as the browser applies each box at once.
         self.dismiss({name: set(self.query_one(f"#{name}", SelectionList).selected)
-                      for name in ("providers", "places", "labels")})
+                      for name in ("providers", "places", "kinds", "labels")})
 
     @on(Button.Pressed)
     def apply(self):

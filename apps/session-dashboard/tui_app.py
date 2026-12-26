@@ -20,6 +20,7 @@ import tui_model as model
 from tui_screens import (LABEL_MARKS, Confirm, Errors, FilterEditor, LabelEditor, Launch, Prompt, Reader)
 
 SESSION_REFRESH_SECONDS = 2
+PURGE_BATCH = 10
 # The theme's "bright_black" is too dark to read on the black background.
 SUB_STYLE = "#b0b0b0"
 # Processing only needs waiting for, so it is a pale blue: quieter than the colors that ask for a reply
@@ -34,6 +35,7 @@ KEYS = """\
   x / X     端末をすぐ終了 / 表示中をまとめて終了（確認あり）
   t / e     ラベル編集 / 名前変更
   Delete    削除
+  p         45日より古いサブエージェントをまとめて削除（確認あり）
   m         直近のユーザーメッセージ
   ↑↓ Home End PageUp PageDown  移動
 
@@ -111,6 +113,7 @@ class Dashboard(App):
         Binding("n", "new", "新規"), Binding("d", "detach", "右を閉じる"),
         Binding("x", "stop", "終了"), Binding("X", "stop_visible", "まとめて終了"),
         Binding("t", "label", "ラベル"), Binding("e", "rename", "名前変更"), Binding("delete", "delete", "削除"),
+        Binding("p", "purge_subagents", "古いサブエージェントを削除"),
         Binding("m", "messages", "メッセージ"),
         Binding("f", "search", "検索"), Binding("o", "filters", "絞り込み"),
         Binding("a", "labels(True)", "全選択"), Binding("c", "labels(False)", "全解除"),
@@ -182,6 +185,8 @@ class Dashboard(App):
             if reveal or previous.get(provider) != detail:
                 if provider == "codex-unsaved":
                     title = "Codex の未保存セッションの取得"
+                elif provider == "codex-subagents":
+                    title = "Codex のサブエージェントの取得"
                 elif provider in model.PROVIDERS:
                     title = f"{model.PROVIDERS[provider]} の{activity}"
                 else:
@@ -261,7 +266,8 @@ class Dashboard(App):
         if self.duplicated(row):
             text.append("[二重起動] ", "bold red")
         for flag, on_row in (("放置", model.is_stale(row, now)), ("やり取りなし", row.get("conversationEmpty")),
-                             ("削除ロック", row.get("deleteLocked"))):
+                             ("削除ロック", row.get("deleteLocked")),
+                             ("サブエージェント", row.get("subagent"))):
             if on_row:
                 text.append(f"[{flag}] ", "yellow")
         facts = []
@@ -311,7 +317,7 @@ class Dashboard(App):
         if self.grouping:
             parts.append(model.GROUPINGS[self.grouping] + "別")
         if (self.filters.providers != set(model.PROVIDERS) or self.filters.labels != set(model.LABELS)
-                or self.filters.places != set(model.PLACES)):
+                or self.filters.places != set(model.PLACES) or self.filters.kinds):
             parts.append("絞り込み中")
         parts.append(time.strftime("%H:%M:%S", time.localtime(self.synced_at / 1000)) + " 更新"
                      if self.synced_at else "更新できませんでした" if self.loaded or self.errors else "読み込み中…")
@@ -557,6 +563,63 @@ class Dashboard(App):
                 row = {**row, "savedSideChats": {chat["id"]: chat["updated"] for chat in side_chats}}
             if await self.push_screen_wait(Confirm("履歴を完全に削除", body, "完全に削除", danger=True)):
                 await self.act("delete", [row])
+        finally:
+            self.deleting = False
+
+    @work
+    async def action_purge_subagents(self):
+        if self.deleting:
+            return
+        now = self.now()
+        rows = model.old_subagents(self.rows, now)
+        if not rows:
+            self.refuse(f"{model.SUBAGENT_KEEP_DAYS}日より古いサブエージェントはありません。")
+            return
+        self.deleting = True
+        try:
+            rows.sort(key=lambda row: row["updated"])
+            body = (f"最終更新が{model.SUBAGENT_KEEP_DAYS}日より古いサブエージェント {len(rows)} 件を、完全に削除します。"
+                    f"\n最終更新: {model.format_date(rows[0]['updated'])} 〜 {model.format_date(rows[-1]['updated'])}"
+                    "\n元に戻せません。起動中のものと、削除ロック中のものは含みません。\n\n"
+                    + "\n".join(f"・{model.format_date(row['updated'])} {' '.join(str(row['title']).split())[:60]}"
+                                for row in rows))
+            if not await self.push_screen_wait(Confirm("古いサブエージェントを完全に削除", body, "完全に削除", danger=True)):
+                return
+            deleted, failed, unknown = 0, [], []
+            # The server accepts a delete for a short time after each request, so the rows go in small batches.
+            for start in range(0, len(rows), PURGE_BATCH):
+                batch = rows[start:start + PURGE_BATCH]
+                try:
+                    results = await asyncio.to_thread(self.client.act, "delete", batch)
+                except tui_client.ApiError as error:
+                    # The server may have deleted some of them before the answer was lost.
+                    unknown.append((batch, error))
+                    continue
+                for result in results:
+                    if result["ok"]:
+                        deleted += 1
+                    else:
+                        title = next((row["title"] for row in batch if model.key_for(row) == model.key_for(result)),
+                                     result["id"])
+                        failed.append(f"{title}: {result['error']}")
+            if unknown:
+                try:
+                    remaining = {row["id"] for row in (await asyncio.to_thread(self.client.sessions, True))["sessions"]
+                                 if row["provider"] == "codex"}
+                except tui_client.ApiError:
+                    remaining = None
+                for batch, error in unknown:
+                    for row in batch:
+                        if remaining is not None and row["id"] not in remaining:
+                            deleted += 1
+                        else:
+                            failed.append(f"{row['title']}: " + (f"{error}" if remaining is not None else
+                                                                 f"結果を確認できません。{error}"))
+            if failed:
+                self.report("古いサブエージェントの削除", "\n".join(failed), reveal=True)
+            self.notify(f"{deleted} 件を削除しました。" + (f"{len(failed)} 件は削除できませんでした。" if failed else ""),
+                        severity="warning" if failed else "information")
+            self.refresh_sessions(True)
         finally:
             self.deleting = False
 

@@ -81,3 +81,63 @@ class CompactReplyTests(unittest.TestCase):
         self.assertEqual(history.latest_reply("claude", self.session), (None, None))
         self.append("missing", "system", "boundary")
         self.assertEqual(history.latest_reply("claude", self.session), (None, None))
+
+
+class CodexListTests(unittest.TestCase):
+    def listing(self, reviews, failure=None):
+        def bridge(method, **params):
+            self.assertEqual(method, "thread/list")
+            if params.get("sourceKinds") == ["subAgentReview"]:
+                if failure:
+                    raise failure
+                return {"data": reviews[params["archived"]], "nextCursor": None}
+            return {"data": [{"id": "normal", "name": "n", "updatedAt": 1}] if not params["archived"] else [],
+                    "nextCursor": None}
+        return patch.object(history, "bridge", side_effect=bridge)
+
+    def test_review_subagents_are_listed_with_a_mark_and_the_ordinary_ones_are_not(self):
+        review = {"id": "review", "preview": "レビュー", "name": "", "updatedAt": 2, "parentThreadId": "parent",
+                  "source": {"subAgent": "review"}}
+        archived = {"id": "old-review", "preview": "古い", "name": "", "updatedAt": 3, "parentThreadId": "p2",
+                    "source": {"subAgent": "review"}}
+        with self.listing({False: [review], True: [archived]}):
+            rows = {row["id"]: row for row in history.codex_list()}
+        self.assertEqual(sorted(rows), ["normal", "old-review", "review"])
+        self.assertNotIn("subagent", rows["normal"])
+        self.assertEqual(rows["review"]["subagent"], "review")
+        self.assertEqual(rows["review"]["title"], "レビュー")
+        self.assertEqual(rows["old-review"]["subagent"], "review")
+
+    def test_failing_to_list_review_subagents_keeps_the_ordinary_list_and_says_why(self):
+        for failure in (RuntimeError("JSON-RPC -32600: unknown source kind"), TimeoutError("timed out"),
+                        ValueError("bad json"), KeyError("data")):
+            with self.subTest(failure=type(failure).__name__), self.listing({}, failure=failure):
+                self.assertEqual([row["id"] for row in history.codex_list()], ["normal"])
+                self.assertIn(type(failure).__name__, history.subagent_error)
+        with self.listing({False: [], True: []}):
+            list(history.codex_list())
+        self.assertIsNone(history.subagent_error)
+
+    def test_a_codex_that_ignores_the_kind_does_not_turn_ordinary_sessions_into_subagents(self):
+        # The plain list comes back for the review query too, with no review source.
+        plain = {"id": "normal", "name": "n", "updatedAt": 1, "source": "vscode"}
+        other = {"id": "other", "name": "o", "updatedAt": 1, "source": "cli"}
+
+        def bridge(method, **params):
+            return {"data": [plain, other] if not params["archived"] else [], "nextCursor": None}
+        with patch.object(history, "bridge", side_effect=bridge):
+            rows = list(history.codex_list())
+        self.assertFalse(any("subagent" in row for row in rows))
+        self.assertEqual(sorted(row["id"] for row in rows), ["normal", "other"])
+
+    def test_a_review_that_is_already_in_the_plain_list_is_not_listed_twice(self):
+        review = {"id": "normal", "preview": "r", "updatedAt": 2, "source": {"subAgent": "review"}}
+        with self.listing({False: [review], True: []}):
+            rows = list(history.codex_list())
+        self.assertEqual([row["id"] for row in rows], ["normal"])
+        self.assertNotIn("subagent", rows[0])
+
+    def test_an_ephemeral_review_subagent_is_not_listed(self):
+        review = {"id": "temp", "preview": "x", "updatedAt": 2, "ephemeral": True, "source": {"subAgent": "review"}}
+        with self.listing({False: [review], True: []}):
+            self.assertEqual([row["id"] for row in history.codex_list()], ["normal"])

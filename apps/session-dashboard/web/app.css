@@ -255,6 +255,7 @@ dialog .label-choice input{margin-top:.2rem}
 .category-place-cli{--category-color:#4338ca;--category-background:#eef2ff}
 .category-place-stopped{--category-color:#525252;--category-background:#f5f5f5}
 .session-place{display:inline-flex;align-items:center;padding:.12rem .45rem;border-radius:6px;font-size:.75rem;font-weight:700;white-space:nowrap}
+.session-subagent{display:inline-flex;align-items:center;padding:.12rem .45rem;border-radius:6px;font-size:.75rem;font-weight:700;white-space:nowrap;background:#f5f3ff;color:#6d28d9}
 .session-place.browser{background:#f0fdfa;color:#0f766e}
 .session-place.cli{background:#eef2ff;color:#4338ca}
 .session-memory{font-size:.8rem;font-weight:500;font-variant-numeric:tabular-nums;color:var(--muted);white-space:nowrap}
