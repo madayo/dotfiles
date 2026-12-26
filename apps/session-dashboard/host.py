@@ -18,7 +18,7 @@ import terminal
 from state import ROOT, cli_process, database, start_time
 
 SOCKET = ROOT / "codex.sock"
-METHODS = {"thread/list", "thread/turns/list", "thread/name/set", "thread/delete"}
+METHODS = {"thread/list", "thread/read", "thread/turns/list", "thread/name/set", "thread/delete"}
 RATE_LIMIT_WINDOWS = {300: "5h", 10_080: "1w"}
 
 
@@ -44,7 +44,7 @@ class Codex:
         process.stdin.close()
         process.stdout.close()
 
-    def call(self, method, params):
+    def call(self, method, params, *, delete_before=None):
         with self.lock:
             if self.process is None or self.process.poll() is not None:
                 self.stop()
@@ -56,11 +56,14 @@ class Codex:
                 try:
                     self.exchange("initialize", {
                         "clientInfo": {"name": "local-session-dashboard", "version": "1.0"},
+                        "capabilities": {"experimentalApi": True},
                     })
                     self.send({"method": "initialized"})
                 except Exception:
                     self.stop()
                     raise
+            if method == "thread/delete" and delete_before is not None and time.time() >= delete_before:
+                raise RuntimeError("削除の受付期限を過ぎました。もう一度確認してください。")
             try:
                 return self.exchange(method, params)
             except (OSError, TimeoutError, EOFError, ValueError):
@@ -228,7 +231,12 @@ class Handler(socketserver.StreamRequestHandler):
                 params = request["params"]
                 if not isinstance(params, dict):
                     raise ValueError("Invalid parameters")
-                result = self.server.codex.call(method, params)
+                delete_before = request.get("deleteBefore")
+                if delete_before is not None and (
+                    type(delete_before) not in (int, float) or not 0 < delete_before < float("inf")
+                ):
+                    raise ValueError("Invalid deletion deadline")
+                result = self.server.codex.call(method, params, delete_before=delete_before)
             else:
                 raise ValueError("Unsupported method")
             response = {"result": result}

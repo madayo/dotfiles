@@ -798,7 +798,9 @@ function openDialog(action, row) {
   cancelSearchShortcut();
   const deleting = action === "delete";
   const labeling = action === "label";
-  pendingDialog = {action, row};
+  const confirmation = {action, row};
+  pendingDialog = confirmation;
+  const checkSideChats = deleting && row.provider === "codex";
   $("dialog-title").textContent = deleting ? "履歴を完全に削除" : labeling ? "ラベルを編集" : "セッション名を変更";
   $("dialog-message").textContent = deleting ?
     "この履歴と、関連するサブエージェントの履歴を完全に削除します。" : row.title;
@@ -820,18 +822,40 @@ function openDialog(action, row) {
   }));
   $("confirm").textContent = deleting ? "完全に削除" : "保存";
   $("confirm").className = deleting ? "danger" : "primary";
+  $("confirm").disabled = checkSideChats;
   $("dialog").showModal();
   if (action === "rename") $("title-input").focus();
   else if (labeling) $("label-choices").querySelector("input").focus();
   else if (deleting) $("cancel").focus();
+  if (checkSideChats) loadDeletePreview(confirmation);
+}
+
+async function loadDeletePreview(confirmation) {
+  const message = $("dialog-message");
+  const warning = message.textContent;
+  message.textContent = "付随する会話を確認しています…";
+  const query = new URLSearchParams({id: confirmation.row.id});
+  try {
+    const {savedSideChats} = await fetchJson("api/delete-preview?" + query);
+    if (pendingDialog !== confirmation || !$("dialog").open) return;
+    for (const chat of savedSideChats) {
+      $("dialog-sessions").append(node("li", `付随する会話 · ${chat.title}（${chat.id}）`));
+    }
+    confirmation.savedSideChats = Object.fromEntries(savedSideChats.map((chat) => [chat.id, chat.updated]));
+    message.textContent = warning;
+    $("confirm").disabled = false;
+  } catch (error) {
+    if (pendingDialog !== confirmation || !$("dialog").open) return;
+    message.textContent = error.message;
+  }
 }
 
 async function act(action, row, value) {
   try {
-    const {provider, id, updated, replyId} = row;
+    const {provider, id, updated, replyId, savedSideChats} = row;
     const data = await fetchJson("api/actions", {
       method: "POST", headers: {"Content-Type": "application/json"},
-      body: JSON.stringify({action, items: [{provider, id, updated, replyId}], value}),
+      body: JSON.stringify({action, items: [{provider, id, updated, replyId, savedSideChats}], value}),
     });
     const [result] = data.results;
     if (!result.ok) showError("セッション操作 · " + row.title, result.error, true);
@@ -1055,12 +1079,13 @@ $("details-dialog").addEventListener("close", () => {
 $("cancel").addEventListener("click", () => $("dialog").close());
 $("dialog-form").addEventListener("submit", (event) => {
   event.preventDefault();
-  const {action, row} = pendingDialog;
+  if ($("confirm").disabled) return;
+  const {action, row, savedSideChats} = pendingDialog;
   const value = action === "rename" ? $("title-input").value.trim() :
     action === "label" ? [...$("label-choices").querySelectorAll("input:checked")].map((input) => input.value) : undefined;
   if (action === "rename" && !value) return $("title-input").focus();
   $("dialog").close();
-  act(action, row, value);
+  act(action, {...row, savedSideChats}, value);
 });
 document.addEventListener("visibilitychange", () => {
   if (document.hidden) {

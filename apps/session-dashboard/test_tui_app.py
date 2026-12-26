@@ -2,6 +2,7 @@
 from pathlib import Path
 import sys
 import tempfile
+from threading import Event
 import time
 import unittest
 
@@ -31,6 +32,8 @@ class FakeClient:
                      row("cui", status="idle", active=True), row("locked", deleteLocked=True)]
         self.calls = []
         self.errors = {}
+        self.side_chats = []
+        self.confirmed_side_chats = None
 
     def sessions(self, force=False):
         return {"sessions": [dict(r) for r in self.rows], "errors": self.errors, "terminals": [],
@@ -42,8 +45,13 @@ class FakeClient:
     def recent_messages(self, row):
         return ["newest", "older"]
 
+    def delete_preview(self, row):
+        return self.side_chats
+
     def act(self, action, rows, value=None):
         self.calls.append((action, [r["id"] for r in rows], value))
+        if action == "delete":
+            self.confirmed_side_chats = rows[0].get("savedSideChats")
         return [{"provider": r["provider"], "id": r["id"], "ok": True} for r in rows]
 
 
@@ -160,6 +168,42 @@ class AppTest(unittest.IsolatedAsyncioTestCase):
                 await pilot.press("delete")
                 await self.settle(pilot)
                 self.assertEqual(len(self.app.screen_stack), 1)
+
+    async def test_codex_delete_confirms_the_saved_side_chat(self):
+        self.client.rows = [row("root", provider="codex")]
+        self.client.side_chats = [{"id": "side", "title": "side title", "updated": 3}]
+        preview_requests = []
+        release = Event()
+
+        def delayed_preview(row):
+            preview_requests.append(row["id"])
+            self.assertTrue(release.wait(5))
+            return self.client.side_chats
+
+        self.client.delete_preview = delayed_preview
+        async with self.app.run_test(size=(60, 45)) as pilot:
+            await self.settle(pilot)
+            try:
+                await pilot.press("delete")
+                await self.settle(pilot)
+                self.assertEqual(preview_requests, ["root"])
+                await pilot.press("delete")
+                await self.settle(pilot)
+                self.assertEqual(preview_requests, ["root"])
+            finally:
+                release.set()
+            await self.settle(pilot)
+            self.assertIn("付随する会話 · side title（side）", self.app.screen.body)
+            await pilot.press("escape")
+            await self.settle(pilot)
+            self.assertEqual(self.client.calls, [])
+            self.assertEqual(len(self.app.screen_stack), 1)
+            await pilot.press("delete")
+            await self.settle(pilot)
+            await pilot.press("tab", "enter")
+            await self.settle(pilot)
+            self.assertEqual(self.client.calls, [("delete", ["root"], None)])
+            self.assertEqual(self.client.confirmed_side_chats, {"side": 3})
 
     async def test_search_filters_grouping_and_reset(self):
         async with self.app.run_test(size=(60, 45)) as pilot:

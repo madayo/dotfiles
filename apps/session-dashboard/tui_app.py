@@ -129,6 +129,7 @@ class Dashboard(App):
         self.entries = {}
         self.signature = None
         self.loading = self.opening = False
+        self.deleting = False
 
     def now(self):
         return int(self.clock() * 1000)
@@ -528,13 +529,28 @@ class Dashboard(App):
 
     @work
     async def action_delete(self):
+        if self.deleting:
+            return
         row = self.allowed("delete", "起動中、削除ロック中、または会話履歴のないセッションは削除できません。")
         if row is None:
             return
-        body = ("この履歴と、関連するサブエージェントの履歴を完全に削除します。\n\n"
-                f"・{model.PROVIDERS[row['provider']]} · {row['title']}")
-        if await self.push_screen_wait(Confirm("履歴を完全に削除", body, "完全に削除", danger=True)):
-            await self.act("delete", [row])
+        self.deleting = True
+        try:
+            body = ("この履歴と、関連するサブエージェントの履歴を完全に削除します。\n\n"
+                    f"・{model.PROVIDERS[row['provider']]} · {row['title']}")
+            if row["provider"] == "codex":
+                try:
+                    side_chats = await asyncio.to_thread(self.client.delete_preview, row)
+                except tui_client.ApiError as error:
+                    self.report("削除対象の確認 · " + row["title"], str(error), reveal=True)
+                    return
+                for chat in side_chats:
+                    body += f"\n・付随する会話 · {chat['title']}（{chat['id']}）"
+                row = {**row, "savedSideChats": {chat["id"]: chat["updated"] for chat in side_chats}}
+            if await self.push_screen_wait(Confirm("履歴を完全に削除", body, "完全に削除", danger=True)):
+                await self.act("delete", [row])
+        finally:
+            self.deleting = False
 
     async def end_terminals(self, rows, ask=True):
         if not rows:

@@ -1,6 +1,7 @@
 """The running dashboard's API, as the terminal UI uses it."""
 import json
 import os
+import time
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
@@ -48,10 +49,21 @@ class Client:
         query = urlencode({"provider": row["provider"], "id": row["id"], "full": "1"})
         return [message["text"] for message in self.request("user-messages?" + query)["messages"]]
 
+    def delete_preview(self, row):
+        query = urlencode({"id": row["id"]})
+        return self.request("delete-preview?" + query)["savedSideChats"]
+
     def act(self, action, rows, value=None):
         """Rename, label or delete; returns one {"provider", "id", "ok", "error"} for each row."""
-        items = [{key: row.get(key) for key in ("provider", "id", "updated", "replyId")} for row in rows]
+        items = []
+        for row in rows:
+            item = {key: row.get(key) for key in ("provider", "id", "updated", "replyId")}
+            if "savedSideChats" in row:
+                item["savedSideChats"] = row["savedSideChats"]
+            items.append(item)
         payload = {"action": action, "items": items}
+        if action == "delete" and self.timeout is not None:
+            payload["deleteBefore"] = time.time() + self.timeout
         if value is not None:
             payload["value"] = value
         return self.request("actions", payload)["results"]

@@ -2,6 +2,7 @@
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import threading
+import time
 import unittest
 
 from . import app, tui_client, tui_model as model
@@ -103,6 +104,13 @@ class ClientTest(unittest.TestCase):
     def test_error_keeps_the_server_message(self):
         with self.assertRaisesRegex(tui_client.ApiError, "503[\\s\\S]*止まっています"):
             self.client.sessions()
+
+    def test_delete_carries_the_client_deadline(self):
+        before = time.time()
+        self.assertTrue(self.client.act("delete", [row()])[0]["ok"])
+        deadline = self.server.seen[0][3]["deleteBefore"]
+        self.assertGreaterEqual(deadline, before + self.client.timeout)
+        self.assertLessEqual(deadline, time.time() + self.client.timeout)
 
 
 if __name__ == "__main__":

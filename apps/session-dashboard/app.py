@@ -399,7 +399,51 @@ class Dashboard:
                 ON CONFLICT(provider,id) DO UPDATE SET read_reply=excluded.read_reply
             """, (*key, reply_id))
 
-    def mutate(self, action, items, value):
+    def check_delete(self, item, row, events, opened, deletion_locks, side_ids=()):
+        provider, session_id = item["provider"], item["id"]
+        with database() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            for target_id in (session_id, *side_ids):
+                key = (provider, target_id)
+                is_parent = target_id == session_id
+                in_use = f"付随するスレッド（{target_id}）は使用中のため削除できません。"
+                if key in deletion_locks:
+                    raise Conflict("Codex がこのセッションまたは関連するサブエージェントを使用中のため削除できません。"
+                                   if is_parent else in_use)
+                activity = conn.execute("SELECT * FROM activity WHERE provider=? AND id=?", key).fetchone()
+                newly_open = activity and activity["open"] and (
+                    key not in events or activity["changed"] != events[key]["changed"])
+                if key in opened or newly_open or (is_parent and row["nativeActive"]):
+                    raise Conflict("CUI で開いているセッションです。" if is_parent else in_use)
+            if item.get("updated") != row["updated"]:
+                raise Conflict("履歴が更新されました。もう一度確認してください。")
+
+    def recheck_codex_delete(self, item):
+        session_id = item["id"]
+        confirmed = item["savedSideChats"]
+        side_chats = history.codex_saved_side_chats(session_id)
+        current = {chat["id"]: chat["updated"] for chat in side_chats}
+        changed = "削除対象の付随する会話が変わりました。もう一度確認してください。"
+        if current != confirmed:
+            raise Conflict(changed)
+        if current:
+            # Recheck together after the individual reads, which may span several RPCs.
+            latest = history.codex_attached_threads(session_id)
+            if {side_id: thread["updatedAt"] for side_id, thread in latest.items()} != confirmed:
+                raise Conflict(changed)
+            for side_id, thread in latest.items():
+                if (thread.get("status") or {}).get("type") == "active":
+                    raise Conflict(f"付随するスレッド（{side_id}）は使用中のため削除できません。")
+        parent = history.codex_row(history.codex_read(session_id))
+        if not flush_events():
+            raise Conflict("セッション状態を同期中です。もう一度お試しください。")
+        events, _, opened, _, _, deletion_locks, _, error, _ = self.state()
+        if error is not None:
+            raise Conflict("Codex の使用状態を確認できません。もう一度お試しください。")
+        self.check_delete(item, parent, events, opened, deletion_locks, current)
+        return tuple(current)
+
+    def mutate(self, action, items, value, *, delete_before=None):
         with self.lock:
             if not flush_events():
                 return [{**item, "ok": False, "error": "セッション状態を同期中です。もう一度お試しください。"}
@@ -415,29 +459,24 @@ class Dashboard:
                     if action == "rename":
                         history.rename(*key, value)
                     elif action == "delete":
-                        if key in deletion_locks:
-                            raise Conflict("Codex がこのセッションまたは関連するサブエージェントを使用中のため削除できません。")
-                        with database() as conn:
-                            conn.execute("BEGIN IMMEDIATE")
-                            activity = conn.execute(
-                                "SELECT * FROM activity WHERE provider=? AND id=?", key
-                            ).fetchone()
-                            if (key in opened or row["nativeActive"] or
-                                (activity and activity["open"] and
-                                 (key not in events or activity["changed"] != events[key]["changed"]))):
-                                raise Conflict("CUI で開いているセッションです。")
-                            if item.get("updated") != row["updated"]:
-                                raise Conflict("履歴が更新されました。もう一度確認してください。")
+                        self.check_delete(item, row, events, opened, deletion_locks)
                         try:
-                            history.delete(*key)
+                            side_ids = ()
+                            if provider == "codex" and item.get("savedSideChats") is not None:
+                                side_ids = self.recheck_codex_delete(item)
+                            if delete_before is not None and time.time() >= delete_before:
+                                raise Conflict("削除の受付期限を過ぎました。もう一度確認してください。")
+                            history.delete(*key, saved_side_chat_ids=side_ids, delete_before=delete_before)
                         except RuntimeError as failure:
                             raise explain_delete_error(failure) from failure
+                        removed = [(provider, thread_id) for thread_id in (session_id, *side_ids)]
                         with database() as conn:
-                            conn.execute("DELETE FROM activity WHERE provider=? AND id=?", key)
-                            conn.execute("DELETE FROM preferences WHERE provider=? AND id=?", key)
-                            conn.execute("DELETE FROM session_labels WHERE provider=? AND id=?", key)
+                            conn.executemany("DELETE FROM activity WHERE provider=? AND id=?", removed)
+                            conn.executemany("DELETE FROM preferences WHERE provider=? AND id=?", removed)
+                            conn.executemany("DELETE FROM session_labels WHERE provider=? AND id=?", removed)
                             if provider == "codex":
-                                conn.execute("DELETE FROM codex_rollouts WHERE id=?", (session_id,))
+                                conn.executemany("DELETE FROM codex_rollouts WHERE id=?",
+                                                 [(thread_id,) for _, thread_id in removed])
                     elif action == "read":
                         self.mark_read(row, item, events.get(key))
                     elif action == "label":
@@ -472,10 +511,26 @@ class Application:
             return request.respond(HTTPStatus.OK, rows)
         if path in {"/api/user-message", "/api/user-messages"}:
             return self.user_message(request, params, multiple=path == "/api/user-messages")
+        if path == "/api/delete-preview":
+            return self.delete_preview(request, params.get("id", [""])[0])
         if path == "/api/rate-limits":
             limits = self.rate_limits.read(params.get("refresh") == ["1"])
             return request.respond(HTTPStatus.OK, limits)
         return request.not_found()
+
+    def delete_preview(self, request, session_id):
+        try:
+            with self.dashboard.lock:
+                self.dashboard.sync()
+                self.dashboard.lookup("codex", session_id)
+            side_chats = history.codex_saved_side_chats(session_id)
+        except ValueError as error:
+            return request.respond(HTTPStatus.BAD_REQUEST, {"error": error_detail(error)})
+        except FileNotFoundError as error:
+            return request.respond(HTTPStatus.NOT_FOUND, {"error": error_detail(error)})
+        except (Conflict, OSError, RuntimeError) as error:
+            return request.respond(HTTPStatus.CONFLICT, {"error": error_detail(error)})
+        return request.respond(HTTPStatus.OK, {"savedSideChats": side_chats})
 
     def user_message(self, request, params, multiple=False):
         provider = params.get("provider", [""])[0]
@@ -526,6 +581,11 @@ class Application:
             if any(not isinstance(i.get("provider"), str) or not isinstance(i.get("id"), str) for i in items):
                 raise ValueError("製品とセッション ID を指定してください。")
             value = payload.get("value")
+            delete_before = payload.get("deleteBefore") if action == "delete" else None
+            if delete_before is not None and (
+                type(delete_before) not in (int, float) or not 0 < delete_before < float("inf")
+            ):
+                raise ValueError("削除の受付期限が不正です。")
             if action == "rename" and (
                 not isinstance(value, str) or not 1 <= len(value.strip()) <= 200 or
                 any(ord(character) < 32 for character in value)
@@ -541,7 +601,7 @@ class Application:
         except (ValueError, AttributeError, KeyError, TypeError) as error:
             return request.respond(HTTPStatus.BAD_REQUEST, {"error": error_detail(error)})
         try:
-            results = self.dashboard.mutate(action, items, value)
+            results = self.dashboard.mutate(action, items, value, delete_before=delete_before)
         except Exception as error:
             logging.exception("Dashboard action request failed")
             return request.respond(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": error_detail(error)})

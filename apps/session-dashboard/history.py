@@ -20,11 +20,14 @@ CLAUDE_LOCAL_COMMAND_PREFIXES = (
 )
 
 
-def bridge(method, **params):
+def bridge(method, *, delete_before=None, **params):
+    request = {"method": method, "params": params}
+    if delete_before is not None:
+        request["deleteBefore"] = delete_before
     with socket.socket(socket.AF_UNIX) as connection:
         connection.settimeout(30)
         connection.connect(str(ROOT / "codex.sock"))
-        connection.sendall(json.dumps({"method": method, "params": params}).encode() + b"\n")
+        connection.sendall(json.dumps(request).encode() + b"\n")
         with connection.makefile("rb") as stream:
             reply = json.loads(stream.readline())
     if "error" in reply:
@@ -68,18 +71,56 @@ def codex_row(thread):
     }
 
 
-def codex_list():
-    # Threads archived in Codex itself are listed as ordinary sessions.
+def codex_threads(**filters):
     for archived in (False, True):
         cursor = None
+        seen_cursors = set()
         while True:
-            page = bridge("thread/list", limit=100, archived=archived, cursor=cursor)
-            for thread in page["data"]:
-                if not thread.get("ephemeral"):
-                    yield codex_row(thread)
+            page = bridge("thread/list", limit=100, archived=archived, cursor=cursor, **filters)
+            yield from page["data"]
             cursor = page.get("nextCursor")
             if cursor is None:
                 break
+            if cursor in seen_cursors:
+                raise RuntimeError("Codex の一覧で同じページカーソルが返りました。")
+            seen_cursors.add(cursor)
+
+
+def codex_list():
+    # Threads archived in Codex itself are listed as ordinary sessions.
+    for thread in codex_threads():
+        if not thread.get("ephemeral"):
+            yield codex_row(thread)
+
+
+def codex_attached_threads(session_id):
+    attached = {}
+    for listed in codex_threads(attachedToThreadId=session_id):
+        if listed.get("attachedToThreadId") != session_id:
+            # Older servers may ignore an unknown filter. The plain delete still checks dependencies.
+            return {}
+        attached[listed["id"]] = listed
+    return attached
+
+
+def codex_read(session_id):
+    return bridge("thread/read", threadId=session_id, includeTurns=False)["thread"]
+
+
+def codex_saved_side_chats(session_id):
+    side_chats = []
+    for side_id in codex_attached_threads(session_id):
+        thread = codex_read(side_id)
+        if (thread["id"] != side_id or side_id == session_id or thread.get("ephemeral")
+                or thread.get("attachedToThreadId") != session_id or thread.get("forkedFromId") != session_id
+                or thread.get("threadSource") != "tui_side_chat"):
+            raise RuntimeError(f"付随するスレッド（{side_id}）を確認してください。"
+                               "この画面では親と一緒に削除できません。")
+        side_chats.append({
+            "id": side_id, "title": thread.get("name") or thread.get("preview") or "無題",
+            "updated": thread["updatedAt"],
+        })
+    return side_chats
 
 
 def codex_loaded():
@@ -320,9 +361,14 @@ def rename(provider, session_id, title):
         rename_session(session_id, title)
 
 
-def delete(provider, session_id):
+def delete(provider, session_id, saved_side_chat_ids=(), *, delete_before=None):
     if provider == "codex":
-        bridge("thread/delete", threadId=session_id)
+        params = {"threadId": session_id}
+        if saved_side_chat_ids:
+            params["savedSideChatIds"] = list(saved_side_chat_ids)
+        if delete_before is not None:
+            params["delete_before"] = delete_before
+        bridge("thread/delete", **params)
     else:
         from claude_agent_sdk import delete_session
         delete_session(session_id)
