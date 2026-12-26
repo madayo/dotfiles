@@ -149,6 +149,9 @@
     "command": "bash ~/dotfiles/claude/bin/statusline.sh"
   },
   "language": "japanese",
+  "skillOverrides": {
+    "auto-mode-setup": "off"
+  },
   "effortLevel": "high",
   "modelSettings": {
     "claude-sonnet-5-5": {
@@ -156,8 +159,15 @@
     },
     "claude-opus-5-5": {
       "effortLevel": "high"
+    },
+    "claude-sonnet-5-6": {
+      "effortLevel": "high"
+    },
+    "claude-opus-5-6": {
+      "effortLevel": "high"
     }
   },
   "autoUpdatesChannel": "stable",
-  "showTurnDuration": true
+  "showTurnDuration": true,
+  "agentPushNotifEnabled": true
 }
