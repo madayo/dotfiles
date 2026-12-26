@@ -22,7 +22,10 @@ from tui_screens import (LABEL_MARKS, Confirm, Errors, FilterEditor, LabelEditor
 SESSION_REFRESH_SECONDS = 2
 # The theme's "bright_black" is too dark to read on the black background.
 SUB_STYLE = "#b0b0b0"
-STATUS_STYLES = {"waiting": "blue", "cli": "red", "idle": "yellow", "history": SUB_STYLE}
+# Processing only needs waiting for, so it is a pale blue: quieter than the colors that ask for a reply
+# (red, yellow), but still tinted so that it does not look like the grey of the sessions that are not running.
+WAITING_STYLE = "#8fb0dc"
+STATUS_STYLES = {"waiting": WAITING_STYLE, "cli": "red", "idle": "yellow", "history": SUB_STYLE}
 KEYS = """\
 一覧
   Enter     開く・再開

@@ -25,7 +25,7 @@ STATUSES = {
                         "CUI で開いていないセッションで、会話履歴はまだ保存されていません。"
                         "保存されると履歴の操作が使えます。"),
 }
-CATEGORIES = {"waiting": ("青", "処理中"), "cli": ("赤", "CUI 対応"), "idle": ("琥珀色", "入力待ち"),
+CATEGORIES = {"waiting": ("淡い青", "処理中"), "cli": ("赤", "CUI 対応"), "idle": ("琥珀色", "入力待ち"),
               "history": ("灰色", "未起動")}
 # The order is the display order, and the keys must match SESSION_LABELS of app.py.
 LABELS = {

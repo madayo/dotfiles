@@ -244,6 +244,22 @@ class AppTest(unittest.IsolatedAsyncioTestCase):
             await self.settle(pilot)
             self.assertEqual(len(self.ids()), 4)
 
+    async def test_processing_is_quiet_while_waiting_for_input_stays_loud(self):
+        async with self.app.run_test(size=(60, 45)) as pilot:
+            await self.settle(pilot)
+            now = time.time() * 1000
+
+            def status_style(ident):
+                found = next(r for r in self.app.rows if r["id"] == ident)
+                text = self.app.row_text(found, now)
+                # The status is the first span after the place mark: "<icon> <name> ".
+                return next(str(s.style) for s in text.spans if text.plain[s.start:s.end].startswith(("◷", "❯", "▤")))
+
+            self.assertEqual(status_style("run"), tui_app.WAITING_STYLE)
+            self.assertEqual(status_style("cui"), "yellow")
+            self.assertEqual(status_style("old"), tui_app.SUB_STYLE)
+            self.assertNotIn(tui_app.WAITING_STYLE, {"blue", "red", "yellow", tui_app.SUB_STYLE})
+
     async def test_new_stop_detach_messages_help_errors_quit(self):
         async with self.app.run_test(size=(60, 45)) as pilot:
             await self.settle(pilot)
