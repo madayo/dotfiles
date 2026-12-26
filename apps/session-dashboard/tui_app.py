@@ -536,8 +536,9 @@ class Dashboard(App):
             return
         self.deleting = True
         try:
-            body = ("この履歴と、関連するサブエージェントの履歴を完全に削除します。\n\n"
-                    f"・{model.PROVIDERS[row['provider']]} · {row['title']}")
+            # The dialog hides the list, so it repeats the row as the list shows it.
+            body = Text.assemble("この履歴と、関連するサブエージェントの履歴を完全に削除します。\n\n",
+                                 self.row_text(row, self.now()))
             if row["provider"] == "codex":
                 try:
                     side_chats = await asyncio.to_thread(self.client.delete_preview, row)
@@ -545,7 +546,7 @@ class Dashboard(App):
                     self.report("削除対象の確認 · " + row["title"], str(error), reveal=True)
                     return
                 for chat in side_chats:
-                    body += f"\n・付随する会話 · {chat['title']}（{chat['id']}）"
+                    body.append(f"\n・付随する会話 · {chat['title']}（{chat['id']}）")
                 row = {**row, "savedSideChats": {chat["id"]: chat["updated"] for chat in side_chats}}
             if await self.push_screen_wait(Confirm("履歴を完全に削除", body, "完全に削除", danger=True)):
                 await self.act("delete", [row])
@@ -594,9 +595,9 @@ class Dashboard(App):
         try:
             action, value = tui.open_plan(row, await asyncio.to_thread(self.host.terminals))
             if action == "resume":
-                if not await self.push_screen_wait(Confirm(
-                        "端末で再開", f"「{row['title']}」を再開します。\n会話を読み込み直すため、トークンを使います。",
-                        "再開する")):
+                body = Text.assemble("このセッションを再開します。\n会話を読み込み直すため、トークンを使います。\n\n",
+                                     self.row_text(row, self.now()))
+                if not await self.push_screen_wait(Confirm("端末で再開", body, "再開する")):
                     return
                 # Ask again just before starting, so that a session opened meanwhile is not resumed twice.
                 data = await asyncio.to_thread(self.client.sessions, True)

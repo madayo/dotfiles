@@ -53,7 +53,7 @@ class Confirm(Dialog):
         with Vertical():
             yield Static(Text(self.heading), classes="title")
             with VerticalScroll():
-                yield Static(Text(self.body))
+                yield Static(Text(self.body) if isinstance(self.body, str) else self.body)
             with Horizontal():
                 yield Button("キャンセル", id="no")
                 yield Button(self.yes, id="yes", variant="error" if self.danger else "primary")

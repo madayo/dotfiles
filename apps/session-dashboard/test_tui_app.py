@@ -169,6 +169,20 @@ class AppTest(unittest.IsolatedAsyncioTestCase):
                 await self.settle(pilot)
                 self.assertEqual(len(self.app.screen_stack), 1)
 
+    async def test_dialogs_repeat_the_row_of_the_list(self):
+        self.client.rows = [row("old", labels=["archive"], memoryKb=120 * 1024, conversationEmpty=True)]
+        async with self.app.run_test(size=(60, 45)) as pilot:
+            await self.settle(pilot)
+            listed = self.app.query_one("#sessions", OptionList).get_option_at_index(0).prompt.plain
+            for shown in ("未起動", "Cl ", "📦title old", "[やり取りなし]", "90日経過 · 120 MB · tmp · main"):
+                self.assertIn(shown, listed)
+            for key in ("delete", "enter"):
+                await pilot.press(key)
+                await self.settle(pilot)
+                self.assertIn(listed, self.app.screen.body.plain)
+                await pilot.press("escape")
+                await self.settle(pilot)
+
     async def test_codex_delete_confirms_the_saved_side_chat(self):
         self.client.rows = [row("root", provider="codex")]
         self.client.side_chats = [{"id": "side", "title": "side title", "updated": 3}]
