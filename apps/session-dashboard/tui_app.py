@@ -25,7 +25,7 @@ PURGE_BATCH = 10
 SUB_STYLE = "#b0b0b0"
 # Processing only needs waiting for, so it is a pale blue: quieter than the colors that ask for a reply
 # (red, yellow), but still tinted so that it does not look like the grey of the sessions that are not running.
-WAITING_STYLE = "#8fb0dc"
+WAITING_STYLE = "#6c9df0"
 STATUS_STYLES = {"waiting": WAITING_STYLE, "cli": "red", "idle": "yellow", "history": SUB_STYLE}
 KEYS = """\
 一覧
