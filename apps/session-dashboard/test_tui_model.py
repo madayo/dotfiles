@@ -1,6 +1,8 @@
 """The terminal UI's rules and API calls. The API is a throwaway local server; no real session is touched."""
+from html.parser import HTMLParser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+from pathlib import Path
 import threading
 import time
 import unittest
@@ -22,9 +24,41 @@ def ids(rows):
     return [item["id"] for item in rows]
 
 
+class SelectOptions(HTMLParser):
+    """The (value, text) pairs of the options of the <select> with the given id."""
+
+    def __init__(self, select_id):
+        super().__init__()
+        self.select_id, self.options = select_id, []
+        self.inside, self.value, self.text = False, None, ""
+
+    def handle_starttag(self, tag, attrs):
+        if tag == "select":
+            self.inside = dict(attrs).get("id") == self.select_id
+        elif tag == "option" and self.inside:
+            self.value, self.text = dict(attrs).get("value", ""), ""
+
+    def handle_data(self, data):
+        if self.value is not None:
+            self.text += data
+
+    def handle_endtag(self, tag):
+        if tag == "option" and self.value is not None:
+            self.options.append((self.value, self.text.strip()))
+            self.value = None
+        elif tag == "select":
+            self.inside = False
+
+
 class FilterTest(unittest.TestCase):
     def test_labels_match_the_server(self):
         self.assertEqual(list(model.LABELS), list(app.SESSION_LABELS))
+
+    def test_sort_options_match_the_page(self):
+        # The browser's pull-down and the terminal UI's key cycle through the same choices, in the same order.
+        parser = SelectOptions("sort")
+        parser.feed((Path(__file__).resolve().parent / "web" / "index.html").read_text(encoding="utf-8"))
+        self.assertEqual(parser.options, list(model.SORTS.items()))
 
     def test_order_is_attention_first_and_stable(self):
         rows = [row(id="old"), row(id="idle", status="idle"), row(id="busy", status="processing"),
@@ -61,10 +95,30 @@ class FilterTest(unittest.TestCase):
         self.assertEqual(ids(model.visible(rows, some)), ["both"])
         self.assertEqual(model.visible(rows, model.Filters(labels=set())), [])
 
-    def test_groups_follow_their_newest_row(self):
-        rows = [row(id="a", project="/a"), row(id="b", project="/b", updated=NOW), row(id="c", project="")]
-        self.assertEqual([name for name, _ in model.grouped(rows, "folder", NOW)], ["/b", "/a", "フォルダ不明"])
-        self.assertEqual(model.grouped(rows, "elapsed", NOW)[0][0], "今日")
+    def order(self, rows, sort):
+        return ids(model.visible(rows, model.Filters(), sort))
+
+    def test_sort_orders(self):
+        rows = [row(id="a", status="idle", created=NOW - 3 * model.DAY, updated=NOW - 3 * model.DAY),
+                row(id="b", created=NOW - model.DAY, updated=NOW - 2 * model.DAY),
+                row(id="c", status="processing", created=NOW - 2 * model.DAY, updated=NOW - model.DAY),
+                row(id="none", created=None, updated=0)]
+        self.assertEqual(self.order(rows, ""), ["c", "a", "b", "none"])
+        self.assertEqual(self.order(rows, "created"), ["b", "c", "a", "none"])
+        self.assertEqual(self.order(rows, "updated"), ["c", "b", "a", "none"])
+        self.assertEqual(self.order(rows, "created_asc"), ["a", "c", "b", "none"])
+        self.assertEqual(self.order(rows, "no-such-sort"), self.order(rows, ""))
+        self.assertEqual(list(model.SORTS), ["", "created", "updated", "created_asc"])
+
+    def test_sort_uses_the_update_while_the_creation_is_unknown(self):
+        rows = [row(id="known", created=NOW - 3 * model.DAY), row(id="unknown", created=None, updated=NOW - model.DAY)]
+        self.assertEqual(self.order(rows, "created"), ["unknown", "known"])
+        self.assertEqual(self.order(rows, "created_asc"), ["known", "unknown"])
+
+    def test_sort_keeps_the_server_order_of_ties(self):
+        rows = [row(id=name, created=NOW - model.DAY, updated=NOW - model.DAY) for name in ("p", "q", "r")]
+        for sort in model.SORTS:
+            self.assertEqual(self.order(rows, sort), ["p", "q", "r"], sort)
 
 
 class RowTest(unittest.TestCase):

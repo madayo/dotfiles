@@ -91,10 +91,9 @@ let detailsTrigger;
 const staleIdleMs = 2 * hour;
 const messagePreviews = new Map();
 const openErrors = new Map();
-const openGroups = new Set();
 const categoryCounts = new Map();
 const errorStorageKey = "session-dashboard:open-errors";
-const groupingStorageKey = "session-dashboard:grouping";
+const sortStorageKey = "session-dashboard:sort";
 let syncErrors;
 let usageErrors;
 let fetchingRateLimits = false;
@@ -224,6 +223,20 @@ function attentionRank(row) {
   return attentionOrder[row.status] ?? 3;
 }
 
+// 作成日が分からない行は、最終更新で代わりにする。どちらもなければ 0（不明）として最後に置く。
+function startedAt(row) {
+  return row.created || row.updated || 0;
+}
+
+// 並び順の選択肢（#sort の value）。同じ値の行は、サーバーが返した順（最終更新の新しい順）のまま。
+// tui_model.py の SORTS と同じ内容。
+const sorters = {
+  "": (a, b) => attentionRank(a) - attentionRank(b),
+  created: (a, b) => startedAt(b) - startedAt(a),
+  updated: (a, b) => (b.updated || 0) - (a.updated || 0),
+  created_asc: (a, b) => Number(!startedAt(a)) - Number(!startedAt(b)) || startedAt(a) - startedAt(b),
+};
+
 // サブエージェント（Codex の review）は、含める設定のときだけ一覧に出す。
 function shownRows(rows) {
   return $("include-subagents").checked ? rows : rows.filter((row) => !row.subagent);
@@ -245,8 +258,7 @@ function visible(rows) {
       : enabledLabels.size < labelOptions.length) return false;
     return enabledPlaces.has(placeFor(row));
   });
-  // 同じ順位の中は、サーバーが返した順（最終更新の新しい順）のまま。
-  matches.sort((a, b) => attentionRank(a) - attentionRank(b));
+  matches.sort(sorters[$("sort").value] ?? sorters[""]);
   return matches;
 }
 
@@ -634,51 +646,6 @@ function calendarDay(date) {
   return Date.UTC(date.getFullYear(), date.getMonth(), date.getDate()) / day;
 }
 
-function renderRows(rows) {
-  const grouping = $("grouping").value;
-  if (!grouping) return rows.map(rowNode);
-
-  const today = calendarDay(new Date());
-  const groups = new Map();
-  for (const row of rows) {
-    let label = "最終更新日不明";
-    if (grouping === "folder") {
-      label = row.project || "フォルダ不明";
-    } else if (row.updated) {
-      const elapsed = Math.max(0, today - calendarDay(new Date(row.updated)));
-      label = elapsed ? `${elapsed}日前` : "今日";
-    }
-    if (!groups.has(label)) groups.set(label, []);
-    groups.get(label).push(row);
-  }
-  const result = [];
-  // 行は注意の順に並んでいる。グループの順番は、各グループの最新の更新で決め、注意の順はグループの中だけで使う。
-  const latest = (group) => Math.max(...group.map((row) => row.updated || 0));
-  const ordered = [...groups].sort((a, b) => latest(b[1]) - latest(a[1]));
-  for (const [label, group] of ordered) {
-    const expanded = openGroups.has(label);
-    const heading = node("tr", undefined, "group-heading");
-    heading.dataset.groupKey = label;
-    const cell = node("th");
-    const toggle = button(undefined, () => {
-      if (expanded) openGroups.delete(label);
-      else openGroups.add(label);
-      render();
-    }, "group-toggle");
-    toggle.setAttribute("aria-expanded", String(expanded));
-    const chevron = node("span", undefined, "group-chevron");
-    chevron.setAttribute("aria-hidden", "true");
-    toggle.append(chevron);
-    if (grouping === "folder") toggle.append(projectIcon("folder"));
-    toggle.append(node("span", label, "group-label"), node("span", `${group.length} 件`, "group-count"));
-    cell.append(toggle);
-    heading.append(cell);
-    result.push(heading);
-    if (expanded) result.push(...group.map(rowNode));
-  }
-  return result;
-}
-
 function render() {
   previewObserver.disconnect();
   const rows = visible(snapshot);
@@ -699,11 +666,10 @@ function render() {
   const focused = document.activeElement;
   const focusRow = focused?.closest("tbody tr");
   const focusKey = focusRow?.dataset.key;
-  const focusGroup = focusRow?.dataset.groupKey;
   const focusPreview = focused?.matches(".message-preview");
   const actionSelector = "button:not(.message-preview)";
   const focusIndex = focusRow ? [...focusRow.querySelectorAll(actionSelector)].indexOf(focused) : -1;
-  const next = renderRows(rows);
+  const next = rows.map(rowNode);
   list.replaceChildren(...next);
   for (const container of list.querySelectorAll(".message-previews")) {
     const row = previewRows.get(container);
@@ -711,9 +677,7 @@ function render() {
     if (entry?.result) renderMessagePreview(container, row, entry.result);
     if (entry?.updated !== row.updated || !entry?.result) previewObserver.observe(container);
   }
-  if (focusGroup !== undefined) {
-    next.find((row) => row.dataset.groupKey === focusGroup)?.querySelector(".group-toggle")?.focus({preventScroll: true});
-  } else if (focusKey) {
+  if (focusKey) {
     const replacement = next.find((row) => row.dataset.key === focusKey);
     let control;
     if (focusPreview) {
@@ -915,11 +879,11 @@ function updateAllPlaces() {
   allPlaces.indeterminate = !allPlaces.checked && placeOptions.some((input) => input.checked);
 }
 
-function rememberGrouping(value) {
+function rememberSort(value) {
   try {
-    localStorage.setItem(groupingStorageKey, value);
+    localStorage.setItem(sortStorageKey, value);
   } catch {
-    // Grouping also works when browser storage is unavailable.
+    // The sort order also works when browser storage is unavailable.
   }
 }
 
@@ -927,8 +891,7 @@ function resetFilters() {
   $("search-filters").reset();
   updateAllPlaces();
   placeFilters.scrollLeft = 0;
-  openGroups.clear();
-  rememberGrouping($("grouping").value);
+  rememberSort($("sort").value);
   render();
 }
 
@@ -946,20 +909,15 @@ placeFilters.addEventListener("change", (event) => {
     for (const input of placeOptions) input.checked = allPlaces.checked;
   }
   updateAllPlaces();
-  openGroups.clear();
   render();
 });
-function labelFiltersChanged() {
-  openGroups.clear();
-  render();
-}
 
 function setAllLabels(checked) {
   for (const input of labelOptions) input.checked = checked;
-  labelFiltersChanged();
+  render();
 }
 
-$("label-filters").addEventListener("change", labelFiltersChanged);
+$("label-filters").addEventListener("change", render);
 $("labels-select-all").addEventListener("click", () => setAllLabels(true));
 $("labels-clear").addEventListener("click", () => setAllLabels(false));
 placeFilters.addEventListener("keydown", (event) => {
@@ -985,9 +943,8 @@ for (const [provider, [name]] of Object.entries(providers)) {
 for (const id of ["search", "provider-filters", "include-subagents"]) {
   $(id).addEventListener("input", render);
 }
-$("grouping").addEventListener("change", (event) => {
-  openGroups.clear();
-  rememberGrouping(event.target.value);
+$("sort").addEventListener("change", (event) => {
+  rememberSort(event.target.value);
   render();
 });
 $("search-filters").addEventListener("submit", (event) => event.preventDefault());
@@ -1124,11 +1081,11 @@ try {
   // A saved error is optional when opening the page.
 }
 try {
-  const savedGrouping = localStorage.getItem(groupingStorageKey);
-  const grouping = $("grouping");
-  if ([...grouping.options].some((option) => option.value === savedGrouping)) grouping.value = savedGrouping;
+  const savedSort = localStorage.getItem(sortStorageKey);
+  const sort = $("sort");
+  if ([...sort.options].some((option) => option.value === savedSort)) sort.value = savedSort;
 } catch {
-  // Grouping starts off when browser storage is unavailable.
+  // The sort order starts at the default when browser storage is unavailable.
 }
 
 function formatMemory(kib) {

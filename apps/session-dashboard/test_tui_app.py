@@ -92,13 +92,14 @@ class AppTest(unittest.IsolatedAsyncioTestCase):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.client, self.host = FakeClient(), FakeHost()
-        self.app = tui_app.Dashboard(self.client, self.host, tui_app.Settings(Path(directory.name) / "s.json"))
+        self.settings = tui_app.Settings(Path(directory.name) / "s.json")
+        self.app = tui_app.Dashboard(self.client, self.host, self.settings)
 
     async def settle(self, pilot):
         await pilot.pause(0.4)
 
     def ids(self):
-        return [value["id"] for kind, value in self.app.entries.values() if kind == "row"]
+        return [value["id"] for value in self.app.entries.values()]
 
     async def go(self, pilot, ident):
         listing = self.app.query_one("#sessions", OptionList)
@@ -110,6 +111,13 @@ class AppTest(unittest.IsolatedAsyncioTestCase):
             await self.settle(pilot)
             self.assertEqual(self.ids(), ["run", "cui", "old", "locked"])
             self.assertIn("preview run", str(self.app.query_one("#detail-text").render()))
+
+    def test_label_marks_are_set_apart_from_the_title(self):
+        now = time.time() * 1000
+        first_line = lambda **values: self.app.row_text(row("x", **values), now).plain.split("\n")[0]
+        marks = f"{tui_app.LABEL_MARKS['archive']} {tui_app.LABEL_MARKS['needs_check']}"
+        self.assertIn(f"Cl {marks} title x", first_line(labels=["archive", "needs_check"]))
+        self.assertIn("Cl title x", first_line())
 
     async def test_duplicate_session_is_marked(self):
         self.host.running = {"run": [(11, "t-run", "/dev/pts/1"), (22, None, "/dev/pts/2")]}
@@ -221,7 +229,7 @@ class AppTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(self.client.calls, [("delete", ["root"], None)])
             self.assertEqual(self.client.confirmed_side_chats, {"side": 3})
 
-    async def test_search_filters_grouping_and_reset(self):
+    async def test_search_filters_and_reset(self):
         async with self.app.run_test(size=(60, 45)) as pilot:
             await self.settle(pilot)
             await pilot.press("f", "o", "l", "d", "enter")
@@ -234,17 +242,55 @@ class AppTest(unittest.IsolatedAsyncioTestCase):
             await self.settle(pilot)
             self.app.screen.query_one("#places", SelectionList).deselect("stopped")
             # A key of the list must not act behind the dialog.
-            await pilot.press("g")
+            await pilot.press("s")
             await pilot.press("escape")
             await self.settle(pilot)
-            self.assertEqual(self.app.grouping, "")
+            self.assertEqual(self.app.sort, "")
             self.assertEqual(self.ids(), ["run", "cui"])
-            await pilot.press("r", "g")
-            await self.settle(pilot)
-            self.assertEqual(self.ids(), [])
-            await pilot.press("enter")
+            await pilot.press("r")
             await self.settle(pilot)
             self.assertEqual(len(self.ids()), 4)
+
+    def dated_rows(self):
+        now, day = int(time.time() * 1000), 86_400_000
+        return [row("run", status="processing", active=True, terminal="t-run", created=now - 3 * day,
+                    updated=now - 3 * day),
+                row("old", created=now - 10 * day, updated=now - 2 * day),
+                row("cui", status="idle", active=True, created=now - day, updated=now - 5 * day),
+                row("locked", deleteLocked=True, created=now - 20 * day, updated=now - 8 * day)]
+
+    async def test_sort_cycles_is_saved_and_reset(self):
+        self.client.rows = self.dated_rows()
+        async with self.app.run_test(size=(60, 45)) as pilot:
+            await self.settle(pilot)
+            self.assertEqual(self.ids(), ["run", "cui", "old", "locked"])
+            summary = str(self.app.query_one("#summary").render())
+            self.assertEqual([name for name in model.SORTS.values() if name in summary], ["状態順"])
+            for sort, order in (("created", ["cui", "run", "old", "locked"]),
+                                ("updated", ["old", "run", "cui", "locked"]),
+                                ("created_asc", ["locked", "old", "run", "cui"])):
+                await pilot.press("s")
+                await self.settle(pilot)
+                self.assertEqual(self.app.sort, sort)
+                self.assertEqual(self.ids(), order)
+                self.assertEqual(self.settings.get("sort"), sort)
+                self.assertIn(model.SORTS[sort], str(self.app.query_one("#summary").render()))
+            await pilot.press("s")
+            await self.settle(pilot)
+            self.assertEqual((self.app.sort, self.ids()), ("", ["run", "cui", "old", "locked"]))
+            self.assertIn("状態順", str(self.app.query_one("#summary").render()))
+            await pilot.press("s", "r")
+            await self.settle(pilot)
+            self.assertEqual((self.app.sort, self.settings.get("sort")), ("", ""))
+            self.assertEqual(self.ids(), ["run", "cui", "old", "locked"])
+
+    async def test_saved_sort_is_restored_and_a_bad_one_is_ignored(self):
+        self.client.rows = self.dated_rows()
+        self.settings.set("sort", "created")
+        app = tui_app.Dashboard(self.client, self.host, tui_app.Settings(self.settings.path))
+        self.assertEqual(app.sort, "created")
+        self.settings.set("sort", "folder")
+        self.assertEqual(tui_app.Dashboard(self.client, self.host, tui_app.Settings(self.settings.path)).sort, "")
 
     async def test_subagents_are_hidden_until_the_filter_includes_them(self):
         async with self.app.run_test(size=(60, 45)) as pilot:
@@ -324,6 +370,52 @@ class AppTest(unittest.IsolatedAsyncioTestCase):
             self.assertIn("sub0", detail)
             self.assertIn("sub2", detail)
             self.assertNotIn("sub1", detail)  # it is gone, so it counts as deleted
+
+    async def purge_with_a_lost_answer(self, errors, gone):
+        """Delete 3 old subagents while the answer is lost. The list read after that lacks `gone` and carries `errors`.
+
+        Return what the error panel reports about the deletion ("" when it reports none).
+        """
+        self.add_old_subagents(3)
+        asked = []
+
+        def act(action, rows, value=None):
+            asked.append(action)
+            raise tui_client.ApiError("timed out")
+
+        def sessions(force=False):
+            # Before the deletion was asked for, all the rows are there, so all of them are targets.
+            return {"sessions": [r for r in self.client.rows if not asked or r["id"] not in gone],
+                    "errors": errors if asked else {}, "terminals": [], "syncedAt": int(time.time() * 1000)}
+        self.client.act, self.client.sessions = act, sessions
+        async with self.app.run_test(size=(60, 45)) as pilot:
+            await self.settle(pilot)
+            await pilot.press("p")
+            await self.settle(pilot)
+            await pilot.press("tab", "enter")
+            await self.settle(pilot)
+            return next((detail for title, detail in self.app.errors if title == "古いサブエージェントの削除"), "")
+
+    async def test_a_list_without_the_subagents_does_not_settle_a_lost_answer(self):
+        # When Codex could not list the subagents, they are missing from the list without having been deleted.
+        detail = await self.purge_with_a_lost_answer({"codex-subagents": "TimeoutError: timed out"},
+                                                     {"sub0", "sub1", "sub2"})
+        for ident in ("sub0", "sub1", "sub2"):
+            self.assertIn(ident, detail)
+        self.assertIn("結果を確認できません", detail)
+
+    async def test_a_list_without_codex_does_not_settle_a_lost_answer(self):
+        detail = await self.purge_with_a_lost_answer({"codex": "RuntimeError: bridge is down"},
+                                                     {"sub0", "sub1", "sub2"})
+        for ident in ("sub0", "sub1", "sub2"):
+            self.assertIn(ident, detail)
+        self.assertIn("結果を確認できません", detail)
+
+    async def test_an_error_of_another_provider_does_not_stop_settling_a_lost_answer(self):
+        detail = await self.purge_with_a_lost_answer({"claude": "OSError: no history"}, {"sub1"})
+        self.assertNotIn("sub1", detail)  # gone from a list that could be read in full: deleted
+        self.assertNotIn("結果を確認できません", detail)
+        self.assertIn("sub0", detail)
 
     async def test_the_counts_of_the_filter_dialog_follow_the_subagent_setting(self):
         self.add_old_subagents(2)

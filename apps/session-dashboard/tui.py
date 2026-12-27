@@ -10,6 +10,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import termios
 import time
 
 from state import start_time
@@ -146,6 +147,27 @@ def view(name):
         time.sleep(3600)
 
 
+def attach(command, env, tty=0):
+    """Run the tmux client, then put the tty settings back however it ended. Return its exit code.
+
+    The tmux server puts them back when the client leaves. If the server goes away first, they stay raw and the
+    shell is left without echo, so they are also saved here, which does not depend on how the client ended.
+    """
+    try:
+        saved = termios.tcgetattr(tty)
+    except termios.error:
+        saved = None
+    try:
+        return subprocess.run(command, env=env, stdin=tty).returncode
+    finally:
+        if saved is not None:
+            try:
+                # TCSAFLUSH also drops input that arrived after the client left, such as mouse reports.
+                termios.tcsetattr(tty, termios.TCSAFLUSH, saved)
+            except termios.error:
+                pass
+
+
 def launch():
     if shutil.which("tmux") is None:
         raise RuntimeError("tmux が見つかりません。")
@@ -166,13 +188,13 @@ def launch():
         if split.returncode != 0:
             outer("kill-server")
             raise RuntimeError(split.stderr.strip() or "画面を分割できません。")
-    os.execvpe("tmux", ["tmux", "-u", "-L", SERVER, "-f", str(CONFIG), "attach-session", "-t", "=main"], env)
+    return attach(["tmux", "-u", "-L", SERVER, "-f", str(CONFIG), "attach-session", "-t", "=main"], env)
 
 
 def main(args):
     try:
         if not args:
-            launch()
+            return launch()
         elif args[0] == "view":
             view(args[1])
         else:

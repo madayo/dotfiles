@@ -43,8 +43,8 @@ KEYS = """\
   f         検索（Enter か Esc で一覧に戻る）
   o         製品・起動場所・ラベルの絞り込み
   a / c     ラベルを全選択 / 全解除
-  g         グループ化（なし・経過日数・フォルダ）
-  r         検索条件をリセット
+  s         並び順の切り替え（状態順・作成日の新しい順・最終更新の新しい順・作成日の古い順）
+  r         検索条件と並び順をリセット
   u         今すぐ更新
 
 その他
@@ -71,7 +71,7 @@ def help_text():
 
 
 class Settings:
-    """What the browser keeps in its storage: the grouping and the last directory."""
+    """What the browser keeps in its storage: the sort order and the last directory."""
 
     def __init__(self, path):
         self.path = path
@@ -117,7 +117,7 @@ class Dashboard(App):
         Binding("m", "messages", "メッセージ"),
         Binding("f", "search", "検索"), Binding("o", "filters", "絞り込み"),
         Binding("a", "labels(True)", "全選択"), Binding("c", "labels(False)", "全解除"),
-        Binding("g", "grouping", "グループ"), Binding("r", "reset", "リセット"), Binding("u", "refresh", "更新"),
+        Binding("s", "sort", "並び順"), Binding("r", "reset", "リセット"), Binding("u", "refresh", "更新"),
         Binding("exclamation_mark", "errors", "エラー"), Binding("question_mark", "help", "説明"),
         Binding("escape", "to_list", "一覧へ"), Binding("q", "quit", "閉じる"),
     ]
@@ -126,11 +126,10 @@ class Dashboard(App):
         super().__init__()
         self.client, self.host, self.settings, self.clock = client, host, settings, clock
         self.filters = model.Filters()
-        self.grouping = settings.get("grouping")
-        if self.grouping not in model.GROUPINGS:
-            self.grouping = ""
+        self.sort = settings.get("sort")
+        if self.sort not in model.SORTS:
+            self.sort = ""
         self.rows, self.terminals = [], []
-        self.open_groups = set()
         self.synced_at, self.loaded = None, False
         self.errors = {}
         self.sync_errors = {}
@@ -240,7 +239,7 @@ class Dashboard(App):
     # ---- drawing ----
 
     def shown(self):
-        return model.visible(self.rows, self.filters)
+        return model.visible(self.rows, self.filters, self.sort)
 
     def draw_banner(self):
         for banner in self.query("#banner"):
@@ -260,6 +259,7 @@ class Dashboard(App):
         text.append(f"{icon} {status} ", STATUS_STYLES[category])
         text.append("Cl " if row["provider"] == "claude" else "Cx ", "magenta" if row["provider"] == "claude" else "cyan")
         # The emoji fill their cells edge to edge, so they are spaced apart from each other and from the title.
+        # A row without labels gets no extra gap.
         marks = [LABEL_MARKS[label] for label in row["labels"] if label in LABEL_MARKS]
         if marks:
             text.append(" ".join(marks) + " ")
@@ -286,18 +286,10 @@ class Dashboard(App):
     def draw(self):
         now, rows = self.now(), self.shown()
         entries, options = {}, []
-        for name, group in model.grouped(rows, self.grouping, now):
-            if name is not None:
-                ident = "group:" + name
-                entries[ident] = ("group", name)
-                mark = "▼" if name in self.open_groups else "▶"
-                options.append((ident, Text(f"{mark} {name}  {len(group)} 件", "bold")))
-                if name not in self.open_groups:
-                    continue
-            for row in group:
-                ident = "row:" + json.dumps(model.key_for(row))
-                entries[ident] = ("row", row)
-                options.append((ident, self.row_text(row, now)))
+        for row in rows:
+            ident = "row:" + json.dumps(model.key_for(row))
+            entries[ident] = row
+            options.append((ident, self.row_text(row, now)))
         self.entries = entries
         listing = self.query_one("#sessions", OptionList)
         # Rebuild only on a change, so that reading and scrolling are not disturbed every two seconds.
@@ -317,8 +309,7 @@ class Dashboard(App):
         parts = ["一覧", f"{len(rows)} 件"]
         if memory:
             parts.append("合計 " + model.format_memory(memory))
-        if self.grouping:
-            parts.append(model.GROUPINGS[self.grouping] + "別")
+        parts.append(model.SORTS[self.sort])
         if (self.filters.providers != set(model.PROVIDERS) or self.filters.labels != set(model.LABELS)
                 or self.filters.places != set(model.PLACES) or self.filters.kinds):
             parts.append("絞り込み中")
@@ -336,8 +327,7 @@ class Dashboard(App):
         return listing.get_option_at_index(listing.highlighted).id
 
     def current_row(self):
-        kind, value = self.entries.get(self.current_id(), (None, None))
-        return value if kind == "row" else None
+        return self.entries.get(self.current_id())
 
     def draw_detail(self):
         row, detail = self.current_row(), self.query_one("#detail-text", Static)
@@ -401,12 +391,9 @@ class Dashboard(App):
 
     @on(OptionList.OptionSelected, "#sessions")
     def chosen(self, event):
-        kind, value = self.entries.get(event.option.id, (None, None))
-        if kind == "group":
-            self.open_groups ^= {value}
-            self.draw()
-        elif kind == "row":
-            self.open_session(value)
+        row = self.entries.get(event.option.id)
+        if row is not None:
+            self.open_session(row)
 
     @on(Input.Changed, "#search")
     def searched(self, event):
@@ -463,34 +450,29 @@ class Dashboard(App):
         self.host.quit()
         self.exit()
 
-    def action_grouping(self):
-        names = list(model.GROUPINGS)
-        self.grouping = names[(names.index(self.grouping) + 1) % len(names)]
-        self.settings.set("grouping", self.grouping)
-        self.open_groups.clear()
-        self.notify("グループ化: " + model.GROUPINGS[self.grouping])
-        self.draw()
-
-    def filters_changed(self):
-        self.open_groups.clear()
+    def action_sort(self):
+        names = list(model.SORTS)
+        self.sort = names[(names.index(self.sort) + 1) % len(names)]
+        self.settings.set("sort", self.sort)
+        self.notify("並び順: " + model.SORTS[self.sort])
         self.draw()
 
     def action_labels(self, checked):
         self.filters.labels = set(model.LABELS) if checked else set()
-        self.filters_changed()
+        self.draw()
 
     def action_reset(self):
         self.filters = model.Filters()
-        self.grouping = ""
-        self.settings.set("grouping", "")
+        self.sort = ""
+        self.settings.set("sort", "")
         self.query_one("#search", Input).value = ""
-        self.filters_changed()
+        self.draw()
 
     def action_filters(self):
         def apply(chosen):
             for name, values in chosen.items():
                 setattr(self.filters, name, values)
-            self.filters_changed()
+            self.draw()
 
         self.push_screen(FilterEditor(self.filters, self.rows), apply)
 
@@ -607,10 +589,15 @@ class Dashboard(App):
                         failed.append(f"{title}: {result['error']}")
             if unknown:
                 try:
-                    remaining = {row["id"] for row in (await asyncio.to_thread(self.client.sessions, True))["sessions"]
-                                 if row["provider"] == "codex"}
+                    listing = await asyncio.to_thread(self.client.sessions, True)
                 except tui_client.ApiError:
+                    listing = None
+                # A row that is not listed counts as deleted. That holds only if Codex's list was read in full: when
+                # the subagents or Codex could not be listed, they are missing without having been deleted.
+                if listing is None or {"codex", "codex-subagents"} & set(listing.get("errors", {})):
                     remaining = None
+                else:
+                    remaining = {row["id"] for row in listing["sessions"] if row["provider"] == "codex"}
                 for batch, error in unknown:
                     for row in batch:
                         if remaining is not None and row["id"] not in remaining:
