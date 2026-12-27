@@ -259,7 +259,10 @@ class Dashboard(App):
         icon, status, category, _ = model.STATUSES.get(row["status"], ("?", row["status"], "history", ""))
         text.append(f"{icon} {status} ", STATUS_STYLES[category])
         text.append("Cl " if row["provider"] == "claude" else "Cx ", "magenta" if row["provider"] == "claude" else "cyan")
-        text.append("".join(LABEL_MARKS.get(label, "") for label in row["labels"]))
+        # The emoji fill their cells edge to edge, so they are spaced apart from each other and from the title.
+        marks = [LABEL_MARKS[label] for label in row["labels"] if label in LABEL_MARKS]
+        if marks:
+            text.append(" ".join(marks) + " ")
         text.append(" ".join(str(row["title"]).split()), "bold")
         text.append("\n  ")
         # The line is cut at the right edge, so what must be seen comes before the folder and the branch.

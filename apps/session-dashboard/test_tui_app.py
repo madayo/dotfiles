@@ -176,7 +176,7 @@ class AppTest(unittest.IsolatedAsyncioTestCase):
         async with self.app.run_test(size=(60, 45)) as pilot:
             await self.settle(pilot)
             listed = self.app.query_one("#sessions", OptionList).get_option_at_index(0).prompt.plain
-            for shown in ("未起動", "Cl ", "📦title old", "[やり取りなし]", "90日経過 · 120 MB · tmp · main"):
+            for shown in ("未起動", "Cl ", "📦 title old", "[やり取りなし]", "90日経過 · 120 MB · tmp · main"):
                 self.assertIn(shown, listed)
             for key in ("delete", "enter"):
                 await pilot.press(key)
@@ -262,6 +262,21 @@ class AppTest(unittest.IsolatedAsyncioTestCase):
             await pilot.press("r")
             await self.settle(pilot)
             self.assertNotIn("sub", self.ids())
+
+    async def test_labels_are_spaced_apart_from_each_other_and_from_the_title(self):
+        async with self.app.run_test(size=(60, 45)) as pilot:
+            await self.settle(pilot)
+            now = time.time() * 1000
+
+            def first_line(**values):
+                return self.app.row_text(row("lab", title="タイトル", **values), now).plain.split("\n")[0]
+
+            marks = tui_app.LABEL_MARKS
+            self.assertTrue(first_line(labels=["archive"]).endswith(f"{marks['archive']} タイトル"))
+            self.assertTrue(first_line(labels=["delete_planned", "archive", "needs_check"]).endswith(
+                f"{marks['delete_planned']} {marks['archive']} {marks['needs_check']} タイトル"))
+            # A row without labels gets no extra space before the title.
+            self.assertTrue(first_line(labels=[]).endswith("Cl タイトル"))
 
     def add_old_subagents(self, count, **values):
         old = int(time.time() * 1000) - 50 * 86_400_000
