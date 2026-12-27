@@ -116,8 +116,18 @@ class AppTest(unittest.IsolatedAsyncioTestCase):
         now = time.time() * 1000
         first_line = lambda **values: self.app.row_text(row("x", **values), now).plain.split("\n")[0]
         marks = f"{tui_app.LABEL_MARKS['archive']} {tui_app.LABEL_MARKS['needs_check']}"
-        self.assertIn(f"Cl {marks} title x", first_line(labels=["archive", "needs_check"]))
-        self.assertIn("Cl title x", first_line())
+        self.assertIn(f"Claude {marks} title x", first_line(labels=["archive", "needs_check"]))
+        self.assertIn("Claude title x", first_line())
+
+    def test_the_product_is_named_in_full_and_claude_is_orange(self):
+        now = time.time() * 1000
+
+        def styled(provider):
+            text = self.app.row_text(row("x", provider=provider), now)
+            return [(text.plain[span.start:span.end], str(span.style)) for span in text.spans]
+
+        self.assertIn(("Claude ", "#e08a50"), styled("claude"))
+        self.assertIn(("Codex ", "cyan"), styled("codex"))
 
     async def test_duplicate_session_is_marked(self):
         self.host.running = {"run": [(11, "t-run", "/dev/pts/1"), (22, None, "/dev/pts/2")]}
@@ -184,7 +194,7 @@ class AppTest(unittest.IsolatedAsyncioTestCase):
         async with self.app.run_test(size=(60, 45)) as pilot:
             await self.settle(pilot)
             listed = self.app.query_one("#sessions", OptionList).get_option_at_index(0).prompt.plain
-            for shown in ("未起動", "Cl ", "📦 title old", "[やり取りなし]", "90日経過 · 120 MB · tmp · main"):
+            for shown in ("未起動", "Claude ", "📦 title old", "[やり取りなし]", "90日経過 · 120 MB · tmp · main"):
                 self.assertIn(shown, listed)
             for key in ("delete", "enter"):
                 await pilot.press(key)
@@ -322,7 +332,7 @@ class AppTest(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(first_line(labels=["delete_planned", "archive", "needs_check"]).endswith(
                 f"{marks['delete_planned']} {marks['archive']} {marks['needs_check']} タイトル"))
             # A row without labels gets no extra space before the title.
-            self.assertTrue(first_line(labels=[]).endswith("Cl タイトル"))
+            self.assertTrue(first_line(labels=[]).endswith("Claude タイトル"))
 
     def add_old_subagents(self, count, **values):
         old = int(time.time() * 1000) - 50 * 86_400_000

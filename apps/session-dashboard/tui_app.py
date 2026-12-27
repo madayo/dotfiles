@@ -27,6 +27,9 @@ SUB_STYLE = "#b0b0b0"
 # (red, yellow), but still tinted so that it does not look like the grey of the sessions that are not running.
 WAITING_STYLE = "#6c9df0"
 STATUS_STYLES = {"waiting": WAITING_STYLE, "cli": "red", "idle": "yellow", "history": SUB_STYLE}
+# The name of the product in front of each title. Claude is orange; it is set apart from the red and the yellow
+# of the statuses by being lighter and tinted toward brown.
+PROVIDER_STYLES = {"claude": ("Claude ", "#e08a50"), "codex": ("Codex ", "cyan")}
 KEYS = """\
 一覧
   Enter     開く・再開
@@ -257,7 +260,7 @@ class Dashboard(App):
         text.append({"browser": "● ", "cli": "○ ", "stopped": "  "}[place])
         icon, status, category, _ = model.STATUSES.get(row["status"], ("?", row["status"], "history", ""))
         text.append(f"{icon} {status} ", STATUS_STYLES[category])
-        text.append("Cl " if row["provider"] == "claude" else "Cx ", "magenta" if row["provider"] == "claude" else "cyan")
+        text.append(*PROVIDER_STYLES.get(row["provider"], PROVIDER_STYLES["codex"]))
         # The emoji fill their cells edge to edge, so they are spaced apart from each other and from the title.
         # A row without labels gets no extra gap.
         marks = [LABEL_MARKS[label] for label in row["labels"] if label in LABEL_MARKS]
