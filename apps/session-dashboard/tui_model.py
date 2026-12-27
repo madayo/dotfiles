@@ -39,7 +39,9 @@ LABELS = {
 }
 # Review subagents of Codex are left out of the list unless they are asked for.
 KINDS = {"subagents": "サブエージェントを含める"}
-GROUPINGS = {"": "なし", "elapsed": "経過日数", "folder": "フォルダ"}
+# The keys must match the option values of #sort in web/index.html. "" is the default order.
+SORTS = {"": "状態順", "created": "作成日の新しい順", "updated": "最終更新の新しい順",
+         "created_asc": "作成日の古い順"}
 RUNNING = {"processing", "permission", "awaiting_choice", "idle", "terminal_starting", "terminal_exited"}
 BUSY = {"processing", "permission", "awaiting_choice"}
 ATTENTION = {"permission": 0, "awaiting_choice": 0, "terminal_exited": 0, "processing": 1,
@@ -65,8 +67,24 @@ def place_for(row):
     return "cli" if row["status"] in RUNNING else "stopped"
 
 
-def visible(rows, filters):
-    """Filter and order the rows. Within one rank they keep the server's newest-first order."""
+def started_at(row):
+    """When the session began; its last update stands in while the creation time is unknown. 0 means unknown."""
+    return row.get("created") or row.get("updated") or 0
+
+
+def sorted_rows(rows, sort):
+    """Order the rows. Rows that tie keep the server's newest-first order, and rows without a time come last."""
+    if sort == "created":
+        return sorted(rows, key=started_at, reverse=True)
+    if sort == "created_asc":
+        return sorted(rows, key=lambda row: (not started_at(row), started_at(row)))
+    if sort == "updated":
+        return sorted(rows, key=lambda row: row.get("updated") or 0, reverse=True)
+    return sorted(rows, key=lambda row: ATTENTION.get(row["status"], 3))
+
+
+def visible(rows, filters, sort=""):
+    """Filter and order the rows. By default they follow their status, then the server's newest-first order."""
     query = filters.query.strip().lower()
 
     def matches(row):
@@ -85,29 +103,11 @@ def visible(rows, filters):
             return False
         return place_for(row) in filters.places
 
-    found = [row for row in rows if matches(row)]
-    found.sort(key=lambda row: ATTENTION.get(row["status"], 3))
-    return found
+    return sorted_rows([row for row in rows if matches(row)], sort)
 
 
 def calendar_day(milliseconds):
     return datetime.fromtimestamp(milliseconds / 1000).date().toordinal()
-
-
-def grouped(rows, grouping, now):
-    """Return [(name, rows)], or [(None, rows)] without grouping. The newest group comes first."""
-    if not grouping:
-        return [(None, rows)]
-    groups = {}
-    for row in rows:
-        name = "最終更新日不明"
-        if grouping == "folder":
-            name = row.get("project") or "フォルダ不明"
-        elif row.get("updated"):
-            elapsed = max(0, calendar_day(now) - calendar_day(row["updated"]))
-            name = f"{elapsed}日前" if elapsed else "今日"
-        groups.setdefault(name, []).append(row)
-    return sorted(groups.items(), key=lambda item: -max(row.get("updated") or 0 for row in item[1]))
 
 
 def can(action, row):

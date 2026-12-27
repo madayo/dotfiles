@@ -66,11 +66,12 @@
         <div class="filter-options">
           <label title="Codex の review サブエージェントを一覧に含めます。"><input type="checkbox" id="include-subagents" form="search-filters">サブエージェントを含める</label>
         </div>
-        <div class="filter-options grouping-filter">
-          <select id="grouping" name="grouping" aria-label="グループ化">
-            <option value="">なし</option>
-            <option value="elapsed">経過日数</option>
-            <option value="folder">フォルダ</option>
+        <div class="filter-options sort-filter">
+          <select id="sort" name="sort" aria-label="並び順">
+            <option value="">状態順</option>
+            <option value="created">作成日の新しい順</option>
+            <option value="updated">最終更新の新しい順</option>
+            <option value="created_asc">作成日の古い順</option>
           </select>
         </div>
         <p id="result-count" class="result-count" role="status"></p>
