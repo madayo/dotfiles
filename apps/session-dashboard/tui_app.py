@@ -110,7 +110,7 @@ class Dashboard(App):
     #sessions { height: 1fr; border: none; padding: 0; text-wrap: nowrap; text-overflow: ellipsis; }
     /* The default highlight is too bright for the grey second line of the selected row. */
     #sessions:focus > .option-list--option-highlighted { background: #004578; }
-    #detail { height: 11; border-top: solid $accent; }
+    #detail { height: 9; border-top: solid $accent; }
     """
     BINDINGS = [
         Binding("n", "new", "新規"), Binding("d", "detach", "右を閉じる"),
