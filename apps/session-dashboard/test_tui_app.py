@@ -1,5 +1,5 @@
 """Drive the terminal UI with a fake API and fake terminals; needs textual (run with the venv's python)."""
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 import sys
 import tempfile
@@ -13,6 +13,7 @@ try:
     import tui_app
     import tui_client
     import tui_model as model
+    from textual.app import SuspendNotSupported
     from textual.widgets import Input, OptionList, SelectionList
 except ImportError:
     tui_app = None
@@ -36,11 +37,12 @@ class FakeClient:
                          updated=int(time.time() * 1000) - 86_400_000)]
         self.calls = []
         self.errors = {}
+        self.terminals = []
         self.side_chats = []
         self.confirmed_side_chats = None
 
     def sessions(self, force=False):
-        return {"sessions": [dict(r) for r in self.rows], "errors": self.errors, "terminals": [],
+        return {"sessions": [dict(r) for r in self.rows], "errors": self.errors, "terminals": self.terminals,
                 "syncedAt": int(time.time() * 1000)}
 
     def preview(self, row):
@@ -155,6 +157,17 @@ class AppTest(unittest.IsolatedAsyncioTestCase):
             await pilot.press("u")
             await self.settle(pilot)
             self.assertFalse(self.app.query_one("#banner").display)
+
+    async def test_detail_puts_what_needs_an_action_before_the_message(self):
+        self.host.running = {"run": [(11, "t-run", "/dev/pts/1"), (22, None, "/dev/pts/2")]}
+        self.client.terminals = [{"name": "t-run", "exited": 2}]
+        async with self.app.run_test(size=(60, 45)) as pilot:
+            await self.settle(pilot)
+            lines = str(self.app.query_one("#detail-text").render()).splitlines()
+            marks = ["二重に起動", "PID 22", "CLI が終了しました（コード 2）", "preview run", "開始 ", "フォルダ "]
+            positions = [next(i for i, line in enumerate(lines) if mark in line) for mark in marks]
+            self.assertEqual(positions, sorted(positions))
+            self.assertEqual(len(set(positions)), len(marks))
 
     async def test_open_attach_refuse_and_resume(self):
         async with self.app.run_test(size=(60, 45)) as pilot:
@@ -533,6 +546,40 @@ class AppTest(unittest.IsolatedAsyncioTestCase):
             await pilot.press("enter")
             await self.settle(pilot)
             self.assertIn(("start", "claude", folder, None), self.host.calls)
+
+    async def test_new_searches_every_recent_folder(self):
+        folders = [f"/work/project-{index:02}" for index in range(40)]
+        self.client.rows = [row(f"s{index}", project=folder) for index, folder in enumerate(folders)]
+        async with self.app.run_test(size=(60, 24)) as pilot:
+            await self.settle(pilot)
+            await pilot.press("n", "tab", *"project-39")
+            listing = self.app.screen.query_one("#folders", OptionList)
+            self.assertEqual([option.id for option in listing.options], [folders[39]])
+
+    async def test_new_resumes_the_screen_when_picking_a_folder_fails(self):
+        resumed = []
+
+        @contextmanager
+        def suspend():
+            # Like Textual's, which resumes only when the block ends without an exception.
+            yield
+            resumed.append(True)
+
+        self.host.pick_folder = Mock(side_effect=[ValueError("boom"), RuntimeError("fzf が見つかりません。")])
+        async with self.app.run_test(size=(60, 24)) as pilot:
+            await self.settle(pilot)
+            await pilot.press("n")
+            with patch.object(self.app, "suspend", side_effect=suspend), \
+                    patch.object(self.app, "notify") as notify:
+                await pilot.press("ctrl+t", "ctrl+t")
+                self.assertEqual(resumed, [True, True])
+                self.assertEqual([call.args[0] for call in notify.call_args_list],
+                                 ["boom", "fzf が見つかりません。"])
+                with patch.object(self.app, "suspend", side_effect=SuspendNotSupported("no")):
+                    await pilot.press("ctrl+t")
+                self.assertIn("fzf を起動できません", notify.call_args.args[0])
+            self.assertTrue(self.app.is_running)
+            self.assertIsInstance(self.app.screen, tui_app.Launch)
 
     async def test_new_preserves_saved_path_and_trims_manual_input(self):
         folder = "/work/saved "

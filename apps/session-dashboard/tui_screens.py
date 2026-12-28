@@ -3,7 +3,7 @@ from datetime import datetime
 
 from rich.text import Text
 from textual import on
-from textual.app import ComposeResult
+from textual.app import ComposeResult, SuspendNotSupported
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.screen import ModalScreen
@@ -235,15 +235,21 @@ class Launch(Dialog):
         cwd.focus()
 
     def action_pick_folder(self):
-        with self.app.suspend():
-            try:
-                folder = self.app.host.pick_folder()
-            except (OSError, RuntimeError) as error:
-                self.app.notify(str(error), severity="warning")
-                return
-            except KeyboardInterrupt:
-                return
-        if folder is not None:
+        folder = error = None
+        try:
+            with self.app.suspend():
+                # suspend() does not resume the screen when an exception leaves the block, so nothing may leave it.
+                try:
+                    folder = self.app.host.pick_folder()
+                except KeyboardInterrupt:
+                    return
+                except Exception as caught:
+                    error = caught
+        except SuspendNotSupported:
+            error = RuntimeError("この環境では fzf を起動できません。")
+        if error is not None:
+            self.app.notify(str(error) or type(error).__name__, severity="warning")
+        elif folder is not None:
             self.set_folder(folder)
 
     @on(Input.Submitted, "#cwd")

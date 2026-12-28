@@ -344,6 +344,10 @@ class Dashboard(App):
             for pid, name, tty in running:
                 where = f"この画面の端末（{name}）" if name else "別のターミナル"
                 text.append(f"  PID {pid} · {where} · {tty}\n", "red")
+        # The pane is short, so what needs an action comes before what can be scrolled to.
+        shown = next((t for t in self.terminals if t["name"] == row.get("terminal")), None)
+        if shown and shown.get("exited") is not None:
+            text.append(f"CLI が終了しました（コード {shown['exited']}）。出力を確認し、x で端末を終了してください。\n", "red")
         preview = self.previews.get(model.key_for(row))
         if row.get("historyAvailable"):
             if preview is None or preview[0] != row["updated"]:
@@ -358,9 +362,6 @@ class Dashboard(App):
         text.append(f"開始 {model.format_date(row.get('created'))}  最終更新 {model.format_date(row.get('updated'))}\n")
         if row.get("project"):
             text.append(f"フォルダ {row['project']}\n")
-        shown = next((t for t in self.terminals if t["name"] == row.get("terminal")), None)
-        if shown and shown.get("exited") is not None:
-            text.append(f"CLI が終了しました（コード {shown['exited']}）。出力を確認し、x で端末を終了してください。\n", "red")
         detail.update(text)
 
     @work(group="preview", exclusive=True)
@@ -675,7 +676,7 @@ class Dashboard(App):
 
     @work
     async def action_new(self):
-        folders = list(dict.fromkeys(row["project"] for row in self.rows if row.get("project")))[:30]
+        folders = list(dict.fromkeys(row["project"] for row in self.rows if row.get("project")))
         chosen = await self.push_screen_wait(Launch(folders, self.settings.get("launch_cwd")))
         if chosen is None:
             return
