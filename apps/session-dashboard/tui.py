@@ -111,11 +111,12 @@ class Host:
         fzf = shutil.which("fzf")
         if fzf is None:
             raise RuntimeError("fzf が見つかりません。")
+        home = Path.home()
         # Own the output format so shell fzf options cannot add fields or multiple selections.
         env = {**os.environ, "FZF_DEFAULT_OPTS": "", "FZF_DEFAULT_OPTS_FILE": ""}
         with subprocess.Popen(["find", ".", "-name", ".*", "!", "-name", ".", "-prune",
                                "-o", "-type", "d", "-print0"],
-                              stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as folders:
+                              cwd=home, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as folders:
             try:
                 selected = subprocess.run([fzf, "--scheme=path", "--read0", "--print0"],
                                           stdin=folders.stdout, stdout=subprocess.PIPE, env=env)
@@ -127,7 +128,8 @@ class Host:
             return None
         if selected.returncode != 0:
             raise RuntimeError(f"fzf を実行できませんでした（終了コード {selected.returncode}）。")
-        return os.path.abspath(os.fsdecode(selected.stdout.removesuffix(b"\0")))
+        path = os.fsdecode(selected.stdout.removesuffix(b"\0"))
+        return os.path.abspath(home / path)
 
     def kill(self, name):
         terminal.kill(name)
