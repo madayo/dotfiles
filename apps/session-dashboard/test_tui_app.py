@@ -1,10 +1,12 @@
 """Drive the terminal UI with a fake API and fake terminals; needs textual (run with the venv's python)."""
+from contextlib import nullcontext
 from pathlib import Path
 import sys
 import tempfile
 from threading import Event
 import time
 import unittest
+from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 try:
@@ -493,6 +495,58 @@ class AppTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(status_style("cui"), "yellow")
             self.assertEqual(status_style("old"), tui_app.SUB_STYLE)
             self.assertNotIn(tui_app.WAITING_STYLE, {"blue", "red", "yellow", tui_app.SUB_STYLE})
+
+    async def test_new_filters_recent_folders_before_selecting_a_path(self):
+        folder = "/archive/app "
+        self.client.rows = [row(ident, project=project) for ident, project in (
+            ("latest", "/work/tools"), ("first", "/work/App one"),
+            ("second", folder), ("duplicate", "/work/App one"),
+        )]
+        async with self.app.run_test(size=(60, 24)) as pilot:
+            await self.settle(pilot)
+            await pilot.press("n", "tab", "z", "enter")
+            cwd = self.app.screen.query_one("#cwd", Input)
+            self.assertEqual(cwd.value, "/work/tools")
+            await pilot.press("backspace", "a", "p", "p")
+            listing = self.app.screen.query_one("#folders", OptionList)
+            self.assertEqual([option.id for option in listing.options], ["/work/App one", folder])
+            await pilot.press("tab", "down", "enter")
+            self.assertEqual(cwd.value, folder)
+            self.assertNotIn("start", [call[0] for call in self.host.calls])
+            await pilot.press("enter")
+            await self.settle(pilot)
+            self.assertIn(("start", "claude", folder, None), self.host.calls)
+
+    async def test_new_ctrl_t_selects_a_path_and_can_be_cancelled(self):
+        folder = "/work/a folder "
+        self.host.pick_folder = Mock(side_effect=[None, folder])
+        async with self.app.run_test(size=(60, 24)) as pilot:
+            await self.settle(pilot)
+            await pilot.press("n")
+            cwd = self.app.screen.query_one("#cwd", Input)
+            with patch.object(self.app, "suspend", side_effect=nullcontext):
+                await pilot.press("ctrl+t")
+                self.assertEqual(cwd.value, "/tmp")
+                await pilot.press("tab", "ctrl+t")
+                self.assertEqual(cwd.value, folder)
+            self.assertNotIn("start", [call[0] for call in self.host.calls])
+            await pilot.press("enter")
+            await self.settle(pilot)
+            self.assertIn(("start", "claude", folder, None), self.host.calls)
+
+    async def test_new_preserves_saved_path_and_trims_manual_input(self):
+        folder = "/work/saved "
+        self.settings.set("launch_cwd", folder)
+        async with self.app.run_test(size=(60, 24)) as pilot:
+            await self.settle(pilot)
+            await pilot.press("n", "enter")
+            await self.settle(pilot)
+            self.assertIn(("start", "claude", folder, None), self.host.calls)
+            await pilot.press("n")
+            self.app.screen.query_one("#cwd", Input).value = "  /work/manual  "
+            await pilot.press("enter")
+            await self.settle(pilot)
+            self.assertIn(("start", "claude", "/work/manual", None), self.host.calls)
 
     async def test_new_stop_detach_messages_help_errors_quit(self):
         async with self.app.run_test(size=(60, 45)) as pilot:

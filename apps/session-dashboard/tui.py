@@ -106,6 +106,29 @@ class Host:
     def start(self, provider, cwd, resume=None):
         return terminal.start(provider, cwd, resume)
 
+    def pick_folder(self):
+        """Run fzf in the list's terminal and return a directory, or None on cancel."""
+        fzf = shutil.which("fzf")
+        if fzf is None:
+            raise RuntimeError("fzf が見つかりません。")
+        # Own the output format so shell fzf options cannot add fields or multiple selections.
+        env = {**os.environ, "FZF_DEFAULT_OPTS": "", "FZF_DEFAULT_OPTS_FILE": ""}
+        with subprocess.Popen(["find", ".", "-name", ".*", "!", "-name", ".", "-prune",
+                               "-o", "-type", "d", "-print0"],
+                              stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as folders:
+            try:
+                selected = subprocess.run([fzf, "--scheme=path", "--read0", "--print0"],
+                                          stdin=folders.stdout, stdout=subprocess.PIPE, env=env)
+            finally:
+                folders.stdout.close()
+                if folders.poll() is None:
+                    folders.terminate()
+        if selected.returncode in (1, 130):
+            return None
+        if selected.returncode != 0:
+            raise RuntimeError(f"fzf を実行できませんでした（終了コード {selected.returncode}）。")
+        return os.path.abspath(os.fsdecode(selected.stdout.removesuffix(b"\0")))
+
     def kill(self, name):
         terminal.kill(name)
 

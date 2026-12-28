@@ -8,6 +8,7 @@ from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.screen import ModalScreen
 from textual.widgets import Button, Input, OptionList, RadioButton, RadioSet, SelectionList, Static
+from textual.widgets.option_list import Option
 from textual.widgets.selection_list import Selection
 
 import tui_model as model
@@ -183,9 +184,16 @@ class FilterEditor(Dialog):
 
 
 class Launch(Dialog):
+    BINDINGS = [Binding("ctrl+t", "pick_folder", "fzf でフォルダ選択", priority=True)]
+    DEFAULT_CSS = """
+    Launch > Vertical { height: 27; }
+    Launch #folders { height: 1fr; }
+    """
+
     def __init__(self, folders, saved):
         super().__init__()
-        self.folders, self.saved = folders, saved
+        self.folders = folders
+        self.prefilled_folder = saved or (folders[0] if folders else "")
 
     def compose(self) -> ComposeResult:
         with Vertical():
@@ -193,25 +201,60 @@ class Launch(Dialog):
             with RadioSet(id="provider"):
                 for index, (key, name) in enumerate(model.PROVIDERS.items()):
                     yield RadioButton(name, value=not index, name=key)
-            yield Static("ディレクトリ（絶対パスか ~。Enter で起動）")
-            yield Input(self.saved or (self.folders[0] if self.folders else ""), id="cwd")
-            yield Static("最近のフォルダ（選ぶと上の欄に入ります）")
-            yield OptionList(*[Text(folder) for folder in self.folders])
+            yield Static("ディレクトリ（Enter で起動 · Ctrl+T で参照）")
+            yield Input(self.prefilled_folder, id="cwd")
+            yield Input(placeholder="最近のフォルダを検索", id="folder-search")
+            yield OptionList(id="folders")
 
     def on_mount(self):
+        self.show_folders("")
         self.query_one("#cwd").focus()
 
-    @on(OptionList.OptionSelected)
+    def show_folders(self, query):
+        listing = self.query_one("#folders", OptionList)
+        listing.set_options(Option(Text(folder), id=folder) for folder in self.folders
+                            if query in folder.casefold())
+        listing.highlighted = 0 if listing.option_count else None
+
+    @on(Input.Changed, "#folder-search")
+    def filter_folders(self, event):
+        self.show_folders(event.value.strip().casefold())
+
+    @on(Input.Submitted, "#folder-search")
+    def select_match(self):
+        self.query_one("#folders", OptionList).action_select()
+
+    @on(OptionList.OptionSelected, "#folders")
     def choose(self, event):
+        self.set_folder(event.option.id)
+
+    def set_folder(self, folder):
+        self.prefilled_folder = folder
         cwd = self.query_one("#cwd", Input)
-        cwd.value = self.folders[event.option_index]
+        cwd.value = folder
         cwd.focus()
 
-    @on(Input.Submitted)
+    def action_pick_folder(self):
+        with self.app.suspend():
+            try:
+                folder = self.app.host.pick_folder()
+            except (OSError, RuntimeError) as error:
+                self.app.notify(str(error), severity="warning")
+                return
+            except KeyboardInterrupt:
+                return
+        if folder is not None:
+            self.set_folder(folder)
+
+    @on(Input.Submitted, "#cwd")
     def submit(self, event):
+        cwd = event.value.strip()
+        if not cwd:
+            return
+        if event.value == self.prefilled_folder:
+            cwd = self.prefilled_folder
         button = self.query_one(RadioSet).pressed_button
-        if event.value.strip():
-            self.dismiss((button.name, event.value.strip()))
+        self.dismiss((button.name, cwd))
 
 
 class Reader(Dialog):
