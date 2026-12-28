@@ -107,10 +107,22 @@ class AppTest(unittest.IsolatedAsyncioTestCase):
         await self.settle(pilot)
 
     async def test_list_and_detail(self):
+        title = "一覧の幅を超える長いタイトルでも詳細欄では最後まで読めることを確認する"
+        session = next(r for r in self.client.rows if r["id"] == "cui")
+        session.update(title=title, project="/work/tools", labels=["needs_check"], memoryKb=2048)
         async with self.app.run_test(size=(60, 45)) as pilot:
             await self.settle(pilot)
             self.assertEqual(self.ids(), ["run", "cui", "old", "locked"])
             self.assertIn("preview run", str(self.app.query_one("#detail-text").render()))
+            await self.go(pilot, "cui")
+            listing = self.app.row_text(self.app.current_row(), self.app.now()).plain
+            for item in ("○", "入力待ち", "Claude", tui_app.LABEL_MARKS["needs_check"], "[放置]", "2 MB", "main"):
+                self.assertIn(item, listing)
+            self.assertEqual(str(self.app.query_one("#detail-text").render()).splitlines(), [
+                title, "preview cui",
+                f"開始 {model.format_date(session['created'])}  最終更新 {model.format_date(session['updated'])}",
+                "フォルダ /work/tools",
+            ])
 
     def test_label_marks_are_set_apart_from_the_title(self):
         now = time.time() * 1000

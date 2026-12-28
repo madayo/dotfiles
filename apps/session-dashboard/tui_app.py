@@ -337,11 +337,7 @@ class Dashboard(App):
         if row is None:
             detail.update("")
             return
-        now = self.now()
-        icon, status, _, note = model.STATUSES.get(row["status"], ("?", row["status"], "", ""))
         text = Text(" ".join(str(row["title"]).split()) + "\n", "bold")
-        place = model.PLACES[model.place_for(row)]
-        text.append(f"{model.PROVIDERS[row['provider']]} · {icon} {status} · {place}\n")
         if running := self.duplicated(row):
             text.append("二重に起動しています。両方に指示を送らず、残すほうを決めて、他方を /exit で終了してください。\n",
                         "bold red")
@@ -356,22 +352,15 @@ class Dashboard(App):
                 text.append("メッセージを読み込み中…\n", SUB_STYLE)
             else:
                 text.append((preview[1] or "テキストメッセージなし") + "\n", "green")
-        else:
+        elif row["status"] in model.STATUSES:
+            _, _, _, note = model.STATUSES[row["status"]]
             text.append(note + "\n", SUB_STYLE)
         text.append(f"開始 {model.format_date(row.get('created'))}  最終更新 {model.format_date(row.get('updated'))}\n")
         if row.get("project"):
             text.append(f"フォルダ {row['project']}\n")
-        if row.get("branch"):
-            text.append(f"ブランチ {row['branch']}\n")
-        if row["labels"]:
-            text.append("ラベル " + " ".join(f"{LABEL_MARKS[k]}{model.LABELS[k][1]}" for k in row["labels"]) + "\n")
-        if row.get("memoryKb"):
-            text.append(f"メモリ {model.format_memory(row['memoryKb'])}\n")
         shown = next((t for t in self.terminals if t["name"] == row.get("terminal")), None)
         if shown and shown.get("exited") is not None:
             text.append(f"CLI が終了しました（コード {shown['exited']}）。出力を確認し、x で端末を終了してください。\n", "red")
-        if model.is_stale(row, now):
-            text.append("入力待ちが2時間以上続いています。\n", "yellow")
         detail.update(text)
 
     @work(group="preview", exclusive=True)
